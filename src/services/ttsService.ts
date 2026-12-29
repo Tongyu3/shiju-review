@@ -1,6 +1,11 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { BreezeVoice, TtsConfig } from '../types';
-import { buildAudioCacheKey, getCachedAudio, saveCachedAudio } from './audioCache';
+import {
+  buildAudioCacheKey,
+  deleteCachedAudio,
+  getCachedAudio,
+  saveCachedAudio,
+} from './audioCache';
 
 export const DEFAULT_BREEZE_API_URL = 'https://api.breeze.blue/v1';
 
@@ -97,7 +102,6 @@ let activeAudioEl: HTMLAudioElement | null = null;
 let activeObjectUrl: string | null = null;
 let activeNativeTtsCleanup: (() => void) | null = null;
 let activeNativeAudioCleanup: (() => void) | null = null;
-let cachedFallbackBreezeVoiceId: string | null = null;
 
 export function stopAllPlayback(): void {
   if (activeAudioEl) {
@@ -450,12 +454,16 @@ async function fetchBreezeTtsBlob(
     headers['Authorization'] = `Bearer ${key}`;
   }
 
-  const requestBreezeWithVoice = async (targetVoiceCode: string): Promise<Blob> => {
+  const requestWithProtocol = async (
+    protocol: 'eleven' | 'openai',
+    targetVoiceCode: string
+  ): Promise<Blob> => {
+    const baseUrl = normalizeBreezeBaseUrl(rawUrl);
     let endpoint: string;
     let payload: Record<string, unknown>;
 
-    if (useOpenAi) {
-      endpoint = rawUrl;
+    if (protocol === 'openai') {
+      endpoint = isOpenAiSpeechUrl(rawUrl) ? rawUrl : `${baseUrl}/audio/speech`;
       payload = {
         model: config.model || 'breeze-tts-2',
         input: text,
@@ -468,7 +476,6 @@ async function fetchBreezeTtsBlob(
       }
     } else {
       // Official BreezeBlue REST API: POST https://api.breeze.blue/v1/text-to-speech/{voice_id}?output_format=mp3
-      const baseUrl = normalizeBreezeBaseUrl(rawUrl);
       endpoint = `${baseUrl}/text-to-speech/${encodeURIComponent(targetVoiceCode)}?output_format=mp3`;
       payload = {
         text,
@@ -486,7 +493,18 @@ async function fetchBreezeTtsBlob(
         readTimeout: 35000,
       });
       if (nativeRes.status < 200 || nativeRes.status >= 300) {
-        throw new Error(`Breeze TTS 返回 ${nativeRes.status}`);
+        let detail = '';
+        try {
+          if (typeof nativeRes.data === 'string' && nativeRes.data.length > 0) {
+            const decoded = nativeRes.data.trim().startsWith('{')
+              ? nativeRes.data
+              : atob(nativeRes.data);
+            detail = decoded.slice(0, 100);
+          }
+        } catch {
+          // ignore decode errors
+        }
+        throw new Error(`HTTP ${nativeRes.status}${detail ? ` ${detail}` : ''}`);
       }
       const contentType = String(
         nativeRes.headers['content-type'] || nativeRes.headers['Content-Type'] || ''
@@ -508,7 +526,7 @@ async function fetchBreezeTtsBlob(
           const audioRes = await CapacitorHttp.get({ url: audioUrl, responseType: 'blob' });
           return base64ToBlob(String(audioRes.data || ''), 'audio/mpeg');
         }
-        throw new Error('Breeze TTS 返回 JSON 中无音频数据');
+        throw new Error('接口返回 JSON 中无音频数据');
       }
       if (typeof nativeRes.data === 'string' && nativeRes.data.length > 32) {
         return base64ToBlob(
@@ -516,7 +534,7 @@ async function fetchBreezeTtsBlob(
           contentType.includes('audio/') ? contentType : 'audio/mpeg'
         );
       }
-      throw new Error('Breeze TTS 音频数据为空');
+      throw new Error('返回音频数据为空');
     }
 
     const res = await fetch(endpoint, {
@@ -526,7 +544,8 @@ async function fetchBreezeTtsBlob(
     });
 
     if (!res.ok) {
-      throw new Error(`Breeze TTS 请求失败 (${res.status})`);
+      const errBody = await res.text().catch(() => '');
+      throw new Error(`HTTP ${res.status}${errBody ? ` ${errBody.slice(0, 100)}` : ''}`);
     }
 
     const contentType = res.headers.get('content-type') || '';
@@ -539,31 +558,37 @@ async function fetchBreezeTtsBlob(
         const audioRes = await fetch(json.audio_url || json.url);
         return await audioRes.blob();
       }
-      throw new Error('Breeze TTS 返回格式未包含音频数据');
+      throw new Error('返回格式未包含音频数据');
     }
 
     return await res.blob();
   };
 
-  // Self-healing for BreezeBlue: if voiceCode is still a legacy placeholder (e.g. "breeze-female-lecture")
-  // or returns 400/404/422, automatically resolve a real voc_... voice_id from GET /v1/voices!
-  let initialVoice = voice.voiceCode;
-  if (!useOpenAi && initialVoice.startsWith('breeze-') && cachedFallbackBreezeVoiceId) {
-    initialVoice = cachedFallbackBreezeVoiceId;
-  }
+  // Respect the EXACT voice selected by the user (NEVER silently replace with another voice!).
+  // Smartly choose primary protocol and automatically fall back to the alternate protocol on 4xx/5xx:
+  // - Explicit /audio/speech URL or Azure/OpenAI-style voice ID -> try OpenAI /audio/speech first, then /text-to-speech/{voice}
+  // - BreezeBlue voc_... voice ID -> try /text-to-speech/{voice} first, then /audio/speech
+  const targetVoiceCode = voice.voiceCode.trim();
+  const preferOpenAi =
+    useOpenAi ||
+    (!targetVoiceCode.startsWith('voc_') &&
+      /Neural$|^[a-z]{2}-[A-Z]{2}-|^(alloy|echo|fable|onyx|nova|shimmer|ash|coral|sage)$/i.test(
+        targetVoiceCode
+      ));
+
+  const primary: 'eleven' | 'openai' = preferOpenAi ? 'openai' : 'eleven';
+  const secondary: 'eleven' | 'openai' = primary === 'openai' ? 'eleven' : 'openai';
 
   try {
-    return await requestBreezeWithVoice(initialVoice);
-  } catch (firstErr) {
-    if (!useOpenAi && key) {
-      const detected = await detectBreezeModelsAndVoices(rawUrl, key);
-      const realVoice = detected.voices[0]?.voiceCode;
-      if (realVoice && realVoice !== initialVoice) {
-        cachedFallbackBreezeVoiceId = realVoice;
-        return await requestBreezeWithVoice(realVoice);
-      }
+    return await requestWithProtocol(primary, targetVoiceCode);
+  } catch (primaryErr) {
+    // Only skip secondary if user explicitly pinned /audio/speech
+    if (useOpenAi) throw primaryErr;
+    try {
+      return await requestWithProtocol(secondary, targetVoiceCode);
+    } catch {
+      throw primaryErr;
     }
-    throw firstErr;
   }
 }
 
@@ -616,8 +641,10 @@ export async function speakCardSentence(
     config.smartTone ? tone.label : 'plain'
   );
 
+  const useExternalTts = Boolean(config.apiKey.trim()) && (config.provider === 'breeze' || Boolean(options?.forceRegenerate));
+
   // 1. Check persistent IndexedDB cache first -> ZERO API calls on replay!
-  if (config.provider === 'breeze' && !options?.forceRegenerate) {
+  if (useExternalTts && !options?.forceRegenerate) {
     const cached = await getCachedAudio(cacheKey);
     if (cached && cached.blob.size > 0) {
       options?.onStage?.('cache');
@@ -626,9 +653,12 @@ export async function speakCardSentence(
     }
   }
 
-  // 2. If user configured Breeze TTS API Key, generate ONCE and persist into IndexedDB
-  if (config.provider === 'breeze' && config.apiKey.trim()) {
+  // 2. If user explicitly clicked "重生成", purge stale cache first and force external API regeneration!
+  if (useExternalTts) {
     try {
+      if (options?.forceRegenerate) {
+        await deleteCachedAudio(cacheKey).catch(() => {});
+      }
       options?.onStage?.('generating');
       const blob = await fetchBreezeTtsBlob(text, config, voice, tone);
       await saveCachedAudio(cacheKey, blob, voice.voiceCode, text);
@@ -637,7 +667,11 @@ export async function speakCardSentence(
       return { source: 'breeze', cacheKey, toneLabel: tone.label };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : '请求失败';
-      // Fall back to real Android native TTS so the student STILL hears the sentence!
+      // When user explicitly requested "重生成", surface the exact remote error instead of silently playing local TTS!
+      if (options?.forceRegenerate) {
+        throw new Error(`外接音色(${voice.name})生成失败：${errMsg}`);
+      }
+      // During continuous study loop, fall back to native Android TTS while reporting the exact reason
       options?.onStage?.('system');
       await speakWithSystemTts(text, config.speed, tone);
       return { source: 'system', cacheKey, toneLabel: tone.label, breezeError: errMsg };

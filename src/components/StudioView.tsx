@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { AiExtractConfig, StudyCard, StudyDeck, SubjectSpace } from '../types';
+import type { AiExtractConfig, StudyCard, StudyDeck, SubjectSpace, TtsConfig } from '../types';
 import { exportDeckDocument } from '../services/exportService';
 import { extractSmartClozeBatch } from '../services/llmService';
+import { speakCardSentence, stopAllPlayback } from '../services/ttsService';
 import {
   IconArrowDown,
   IconArrowUp,
@@ -107,6 +108,7 @@ interface StudioViewProps {
   deck: StudyDeck | null;
   cards: StudyCard[];
   aiConfig: AiExtractConfig;
+  ttsConfig: TtsConfig;
   ebbinghausIntervals: number[];
   onUpdateCard: (card: StudyCard) => void;
   onBatchUpdateCloze: (updates: Record<string, string[]>) => void;
@@ -117,7 +119,6 @@ interface StudioViewProps {
   onMergeCards: (firstId: string, secondId: string) => void;
   onSplitCard: (cardId: string) => void;
   onOpenAddSubcat: () => void;
-  onSpeakCard: (cardId: string) => void;
   onSpeakFiltered: (cardIds: string[]) => void;
 }
 
@@ -126,6 +127,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
   deck,
   cards,
   aiConfig,
+  ttsConfig,
   ebbinghausIntervals,
   onUpdateCard,
   onBatchUpdateCloze,
@@ -136,7 +138,6 @@ export const StudioView: React.FC<StudioViewProps> = ({
   onMergeCards,
   onSplitCard,
   onOpenAddSubcat,
-  onSpeakCard,
   onSpeakFiltered,
 }) => {
   const [filterMode, setFilterMode] = useState<'all' | 'unmastered' | 'cloze'>('all');
@@ -149,6 +150,58 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [isAiClozing, setIsAiClozing] = useState(false);
   const [aiClozeStatus, setAiClozeStatus] = useState<string | null>(null);
   const autoClozedDeckRef = useRef<string>('');
+
+  // Inline card audio playback (clicking card's top-right speaker plays immediately right here!)
+  const [speakingCardId, setSpeakingCardId] = useState<string | null>(null);
+  const [inlineAudioStatus, setInlineAudioStatus] = useState<string | null>(null);
+  const inlineSpeakSessionRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      inlineSpeakSessionRef.current += 1;
+      stopAllPlayback();
+    };
+  }, []);
+
+  const handleInlineSpeakCard = async (card: StudyCard) => {
+    if (speakingCardId === card.id) {
+      inlineSpeakSessionRef.current += 1;
+      stopAllPlayback();
+      setSpeakingCardId(null);
+      setInlineAudioStatus(null);
+      return;
+    }
+
+    const sessionId = ++inlineSpeakSessionRef.current;
+    const voiceName =
+      ttsConfig.voices.find((v) => v.id === ttsConfig.activeVoiceId)?.name || '当前音色';
+    setSpeakingCardId(card.id);
+    setInlineAudioStatus(`准备使用「${voiceName}」朗读...`);
+
+    try {
+      const res = await speakCardSentence(card.text, ttsConfig, {
+        onStage: (st) => {
+          if (inlineSpeakSessionRef.current !== sessionId) return;
+          if (st === 'cache') setInlineAudioStatus(`「${voiceName}」本地缓存播放中（零额度）`);
+          else if (st === 'generating') setInlineAudioStatus(`「${voiceName}」正在生成语音并入库...`);
+          else if (st === 'playing') setInlineAudioStatus(`「${voiceName}」朗读中（已存入缓存）`);
+          else setInlineAudioStatus('系统语音朗读中...');
+        },
+      });
+      if (inlineSpeakSessionRef.current !== sessionId) return;
+      if (res.breezeError) {
+        setInlineAudioStatus(`外接音色未连通(${res.breezeError})，已用系统语音读完`);
+      } else {
+        setInlineAudioStatus(null);
+      }
+      setSpeakingCardId(null);
+    } catch (err) {
+      if (inlineSpeakSessionRef.current === sessionId) {
+        setSpeakingCardId(null);
+        setInlineAudioStatus(err instanceof Error ? err.message : '朗读失败');
+      }
+    }
+  };
 
   // Edit / New Card Modal state
   const [editingCard, setEditingCard] = useState<StudyCard | null>(null);
@@ -571,6 +624,24 @@ export const StudioView: React.FC<StudioViewProps> = ({
             )}
           </div>
         )}
+
+        {inlineAudioStatus && (
+          <div className="px-3 py-1.5 rounded-xl app-ice-soft text-[11px] flex items-center justify-between gap-2">
+            <span className="truncate">{inlineAudioStatus}</span>
+            <button
+              type="button"
+              onClick={() => {
+                inlineSpeakSessionRef.current += 1;
+                stopAllPlayback();
+                setSpeakingCardId(null);
+                setInlineAudioStatus(null);
+              }}
+              className="px-1.5 py-0.5 rounded-md ice-card app-text-2 shrink-0"
+            >
+              {speakingCardId ? '停止' : '关闭'}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Modular Sentence Cards */}
@@ -637,9 +708,17 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onSpeakCard(card.id)}
-                      title="朗读此句"
-                      className="hover:opacity-75 app-ice"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleInlineSpeakCard(card);
+                      }}
+                      title={speakingCardId === card.id ? '停止朗读' : '直接朗读此句'}
+                      className={`hover:opacity-80 transition rounded-full p-1 -m-1 ${
+                        speakingCardId === card.id
+                          ? 'app-ink-bg animate-pulse'
+                          : 'app-ice'
+                      }`}
                     >
                       <IconSpeaker className="w-4 h-4" />
                     </button>

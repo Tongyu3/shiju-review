@@ -65,6 +65,7 @@ export const App: React.FC = () => {
   // Player queue override when playing filtered cards or a specific card
   const [playerCardIds, setPlayerCardIds] = useState<string[] | null>(null);
   const [playerStartCardId, setPlayerStartCardId] = useState<string | null>(null);
+  const [playerAutoPlayNonce, setPlayerAutoPlayNonce] = useState(0);
 
   // Global modal sheets
   const [sheet, setSheet] = useState<
@@ -924,6 +925,7 @@ export const App: React.FC = () => {
             deck={activeDeck}
             cards={activeDeckCards}
             aiConfig={state.aiExtract}
+            ttsConfig={state.tts}
             ebbinghausIntervals={
               (activeDeck && state.ebbinghausByScope?.[`deck:${activeDeck.id}`]) ||
               (activeDeck &&
@@ -947,14 +949,10 @@ export const App: React.FC = () => {
               setNewNameInput('');
               setSheet('add-subcat');
             }}
-            onSpeakCard={(cardId) => {
-              setPlayerCardIds(null);
-              setPlayerStartCardId(cardId);
-              setActiveTab('player');
-            }}
             onSpeakFiltered={(ids) => {
               setPlayerCardIds(ids);
               setPlayerStartCardId(ids[0] || null);
+              setPlayerAutoPlayNonce((n) => n + 1);
               setActiveTab('player');
             }}
           />
@@ -965,6 +963,7 @@ export const App: React.FC = () => {
             deck={activeDeck}
             cards={playerCards}
             initialCardId={playerStartCardId}
+            autoPlayNonce={playerAutoPlayNonce}
             ttsConfig={state.tts}
             onUpdateTtsConfig={(tts) => setState((prev) => ({ ...prev, tts }))}
             onOpenTtsConfig={() => setSheet('tts-config')}

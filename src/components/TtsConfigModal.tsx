@@ -30,8 +30,11 @@ export const TtsConfigModal: React.FC<TtsConfigModalProps> = ({
   const [manageVoices, setManageVoices] = useState(false);
   const [confirmDeleteVoiceId, setConfirmDeleteVoiceId] = useState<string | null>(null);
 
-  // Auto-detect Breeze models & voices
+  // Auto-detect Breeze models (and opt-in remote voice catalog, NEVER auto-overwriting user's voice list!)
   const [detectedModels, setDetectedModels] = useState<DetectedBreezeModel[]>([]);
+  const [discoveredVoices, setDiscoveredVoices] = useState<BreezeVoice[]>([]);
+  const [showDiscoveredVoices, setShowDiscoveredVoices] = useState(false);
+  const [voiceSearch, setVoiceSearch] = useState('');
   const [isDetecting, setIsDetecting] = useState(false);
   const [detectMsg, setDetectMsg] = useState<string | null>(null);
   const lastSigRef = useRef('');
@@ -57,49 +60,41 @@ export const TtsConfigModal: React.FC<TtsConfigModalProps> = ({
     }
 
     setIsDetecting(true);
-    setDetectMsg('正在自动检测 Breeze 可用模型与音色...');
+    setDetectMsg('正在检测可用模型与远端音色...');
     const { models, voices, error } = await detectBreezeModelsAndVoices(apiUrl, apiKey);
     setIsDetecting(false);
 
     if (models.length > 0 || voices.length > 0) {
       setDetectedModels(models);
+      // Store discovered remote voices in a separate opt-in picker — NEVER overwrite or re-add deleted voices!
+      setDiscoveredVoices(voices);
+      if (!silent && voices.length > 0) {
+        setShowDiscoveredVoices(true);
+      }
+
       let nextModel = ttsConfig.model;
-      let nextVoices = ttsConfig.voices;
-      let nextActiveVoiceId = ttsConfig.activeVoiceId;
-
-      if (models.length > 0 && !models.some((m) => m.id === nextModel)) {
+      const shouldUpdateModel = models.length > 0 && !models.some((m) => m.id === nextModel);
+      if (shouldUpdateModel) {
         nextModel = models[0].id;
+        onUpdateTtsConfig({
+          ...ttsConfig,
+          apiUrl: apiUrl || DEFAULT_BREEZE_API_URL,
+          model: nextModel,
+        });
       }
-
-      if (voices.length > 0) {
-        // Keep user's manually added custom voices + prepend real BreezeBlue voices!
-        const userCustom = ttsConfig.voices.filter((v) => v.isCustom);
-        nextVoices = [...voices.slice(0, 24), ...userCustom];
-        if (!nextVoices.some((v) => v.id === nextActiveVoiceId)) {
-          nextActiveVoiceId = nextVoices[0].id;
-        }
-      }
-
-      onUpdateTtsConfig({
-        ...ttsConfig,
-        provider: 'breeze',
-        apiUrl: apiUrl || DEFAULT_BREEZE_API_URL,
-        model: nextModel,
-        voices: nextVoices,
-        activeVoiceId: nextActiveVoiceId,
-      });
 
       const parts: string[] = [];
-      if (models.length > 0) parts.push(`${models.length} 个模型（已选 ${nextModel}）`);
-      if (voices.length > 0) parts.push(`${voices.length} 个可用音色`);
-      setDetectMsg(`已自动检测到 ${parts.join('、')}`);
+      if (models.length > 0) parts.push(`${models.length} 个模型`);
+      if (voices.length > 0) parts.push(`${voices.length} 个远端音色（可按需手动添加，不会自动覆盖）`);
+      setDetectMsg(`已检测到 ${parts.join('、')}`);
     } else {
       setDetectedModels([]);
+      setDiscoveredVoices([]);
       setDetectMsg(error || '未拉取到模型列表，请检查接口地址与 API Key');
     }
   };
 
-  // Auto-detect automatically 650ms after user enters/pastes API Key
+  // Auto-detect ONLY models silently when API key is filled/changed — NEVER auto-imports unwanted voices!
   useEffect(() => {
     const url = (ttsConfig.apiUrl || DEFAULT_BREEZE_API_URL).trim();
     const key = ttsConfig.apiKey.trim();
@@ -449,6 +444,88 @@ export const TtsConfigModal: React.FC<TtsConfigModalProps> = ({
             </div>
           )}
         </div>
+
+        {/* Opt-In Discovered Remote Voices Catalog (User chooses which ones to add; deleted voices NEVER come back!) */}
+        {discoveredVoices.length > 0 && (
+          <div className="p-3 rounded-2xl ice-surface-2 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">
+                接口发现的远端音色（{discoveredVoices.length}）
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowDiscoveredVoices((v) => !v)}
+                className="app-ice text-[11px] font-medium"
+              >
+                {showDiscoveredVoices ? '收起' : '展开按需添加'}
+              </button>
+            </div>
+            {showDiscoveredVoices && (
+              <div className="space-y-2">
+                {discoveredVoices.length > 6 && (
+                  <input
+                    type="text"
+                    value={voiceSearch}
+                    onChange={(e) => setVoiceSearch(e.target.value)}
+                    placeholder="搜索音色名或 Voice ID..."
+                    className="w-full px-2.5 py-1.5 rounded-lg ice-card text-[11px] focus:outline-none"
+                  />
+                )}
+                <div className="space-y-1.5 max-h-36 overflow-y-auto no-scrollbar">
+                  {discoveredVoices
+                    .filter((dv) => {
+                      const q = voiceSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        dv.name.toLowerCase().includes(q) ||
+                        dv.voiceCode.toLowerCase().includes(q) ||
+                        dv.style.toLowerCase().includes(q)
+                      );
+                    })
+                    .slice(0, 40)
+                    .map((dv) => {
+                      const alreadyAdded = ttsConfig.voices.some(
+                        (x) => x.voiceCode === dv.voiceCode
+                      );
+                      return (
+                        <div
+                          key={dv.voiceCode}
+                          className="p-2 rounded-xl ice-card flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium truncate">
+                              {dv.name} · <span className="app-text-3">{dv.style}</span>
+                            </div>
+                            <div className="text-[10px] app-text-3 font-mono truncate">
+                              {dv.voiceCode}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={alreadyAdded}
+                            onClick={() => {
+                              const added: BreezeVoice = { ...dv, isCustom: true };
+                              onUpdateTtsConfig({
+                                ...ttsConfig,
+                                provider: 'breeze',
+                                voices: [...ttsConfig.voices, added],
+                                activeVoiceId: added.id,
+                              });
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-medium shrink-0 ${
+                              alreadyAdded ? 'ice-surface-2 app-text-3' : 'app-ink-bg'
+                            }`}
+                          >
+                            {alreadyAdded ? '已添加' : '+ 添加'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Add Custom Breeze Voice ID */}
         <div className="p-3.5 rounded-2xl ice-surface-2 space-y-2 text-xs">

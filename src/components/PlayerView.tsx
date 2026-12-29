@@ -22,6 +22,7 @@ interface PlayerViewProps {
   deck: StudyDeck | null;
   cards: StudyCard[];
   initialCardId: string | null;
+  autoPlayNonce?: number;
   ttsConfig: TtsConfig;
   onUpdateTtsConfig: (next: TtsConfig) => void;
   onOpenTtsConfig: () => void;
@@ -32,6 +33,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   deck,
   cards,
   initialCardId,
+  autoPlayNonce = 0,
   ttsConfig,
   onUpdateTtsConfig,
   onOpenTtsConfig,
@@ -45,6 +47,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
   const playSessionRef = useRef(0);
   const pauseTimerRef = useRef<number | null>(null);
+  const handledAutoPlayRef = useRef(0);
 
   const activeVoice: BreezeVoice =
     ttsConfig.voices.find((v) => v.id === ttsConfig.activeVoiceId) ||
@@ -74,6 +77,16 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       setCurrentIndex(0);
     }
   }, [initialCardId, cards.length]);
+
+  useEffect(() => {
+    if (autoPlayNonce > 0 && autoPlayNonce !== handledAutoPlayRef.current && cards.length > 0) {
+      handledAutoPlayRef.current = autoPlayNonce;
+      const startIdx = initialCardId
+        ? Math.max(0, cards.findIndex((c) => c.id === initialCardId))
+        : 0;
+      runPlaybackAt(startIdx, false);
+    }
+  }, [autoPlayNonce, cards.length, initialCardId]);
 
   useEffect(() => {
     return () => {
@@ -166,10 +179,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         setIsPlaying(false);
         setStageText('本句朗读完成');
       }
-    } catch {
+    } catch (err) {
       if (playSessionRef.current === sessionId) {
         setIsPlaying(false);
-        setStageText('朗读已中断');
+        setStageText(err instanceof Error ? err.message : '朗读已中断');
       }
     }
   };
