@@ -1,0 +1,476 @@
+@import "tailwindcss";
+
+/* ================= MUSEUM-GRADE SUNLIT STUDIO & TACTILE CERAMIC SYSTEM ================= */
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --kb-height: 0px;
+  --app-bg: #F4F2ED;
+  --app-bg-grad: radial-gradient(circle at 14% 6%, rgba(214, 228, 242, 0.45) 0%, transparent 48%),
+                 radial-gradient(circle at 88% 18%, rgba(235, 230, 220, 0.55) 0%, transparent 48%),
+                 #F4F2ED;
+  --app-surface: rgba(255, 255, 255, 0.88);
+  --app-surface-solid: #FFFFFF;
+  --app-surface-2: rgba(232, 229, 222, 0.62);
+  --app-border: rgba(255, 255, 255, 0.96);
+  --app-hairline: rgba(26, 30, 36, 0.075);
+  --app-text: #1A1D21;
+  --app-text-2: #5D646E;
+  --app-text-3: #8D949E;
+  --app-nav-inactive: #6F7680;
+  --app-dock-active: #1A1D21;
+  --app-ink: #1D2228;
+  --app-ink-soft: rgba(29, 34, 40, 0.075);
+  --app-ice: #3E6D96;
+  --app-ice-soft: rgba(62, 109, 150, 0.12);
+  --app-amber: #B27342;
+  --app-amber-soft: rgba(178, 115, 66, 0.13);
+  --app-plum: #6B5A82;
+  --app-plum-soft: rgba(107, 90, 130, 0.13);
+
+  /* Sculpted porcelain surface depth */
+  --app-shadow:
+    0 1px 2px rgba(24, 28, 34, 0.05),
+    0 8px 24px rgba(24, 28, 34, 0.055),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --stage-shadow:
+    0 2px 5px rgba(24, 28, 34, 0.06),
+    0 14px 32px rgba(24, 28, 34, 0.085),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98);
+
+  /* Recessed ceramic trough & floating glass dock tokens */
+  --trough-bg: rgba(224, 221, 214, 0.56);
+  --trough-shadow: inset 0 1.5px 3.5px rgba(22, 26, 32, 0.095), inset 0 -1px 0 rgba(255, 255, 255, 0.88);
+  --ceramic-pill-bg: linear-gradient(180deg, #FFFFFF 0%, #F7F5F1 100%);
+  --ceramic-pill-shadow: 0 3px 10px rgba(22, 28, 36, 0.1), 0 1px 2px rgba(22, 28, 36, 0.06), inset 0 1.5px 1px #FFFFFF;
+  --dock-bg: rgba(252, 251, 248, 0.82);
+  --dock-border: rgba(255, 255, 255, 0.92);
+  --dock-lens-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(245, 243, 239, 0.88) 100%);
+  --dock-lens-border: rgba(255, 255, 255, 0.96);
+  --dock-lens-shadow: 0 3px 12px rgba(22, 28, 36, 0.1), 0 1px 2px rgba(22, 28, 36, 0.05), inset 0 1.5px 1px #FFFFFF;
+  --mat-orb-tint: rgba(205, 232, 252, 0.44);
+}
+
+/* ================= 9 NATURAL MATERIAL FULL-THEME HARMONIES (LIGHT) ================= */
+[data-material="ice"] {
+  --app-bg: #F3F6FA;
+  --app-bg-grad: radial-gradient(circle at 12% 6%, rgba(196, 224, 248, 0.52) 0%, transparent 48%),
+                 radial-gradient(circle at 88% 18%, rgba(226, 234, 244, 0.5) 0%, transparent 46%),
+                 #F3F6FA;
+  --app-ink: #1C2936;
+  --app-ice: #3B6F9C;
+  --app-ice-soft: rgba(59, 111, 156, 0.12);
+  --app-dock-active: #275175;
+  --trough-bg: rgba(214, 224, 235, 0.56);
+  --mat-orb-tint: rgba(198, 228, 252, 0.48);
+}
+
+[data-material="moss"] {
+  --app-bg: #F5F4EE;
+  --app-bg-grad: radial-gradient(circle at 12% 6%, rgba(188, 212, 168, 0.4) 0%, transparent 48%),
+                 radial-gradient(circle at 88% 18%, rgba(235, 230, 216, 0.52) 0%, transparent 46%),
+                 #F5F4EE;
+  --app-ink: #23331F;
+  --app-ice: #446B39;
+  --app-ice-soft: rgba(68, 107, 57, 0.12);
+  --app-dock-active: #34542B;
+  --trough-bg: rgba(220, 222, 210, 0.58);
+  --mat-orb-tint: rgba(182, 216, 158, 0.46);
+}
+
+[data-material="amber"] {
+  --app-bg: #F8F4EC;
+  --app-bg-grad: radial-gradient(circle at 12% 6%, rgba(244, 210, 158, 0.48) 0%, transparent 48%),
+                 radial-gradient(circle at 88% 18%, rgba(242, 230, 210, 0.52) 0%, transparent 46%),
+                 #F8F4EC;
+  --app-ink: #3E2A17;
+  --app-ice: #A8682B;
+  --app-ice-soft: rgba(168, 104, 43, 0.13);
+  --app-dock-active: #8A511D;
+  --trough-bg: rgba(232, 220, 202, 0.58);
+  --mat-orb-tint: rgba(246, 204, 140, 0.5);
+}
+
+[data-material="celadon"] {
+  --app-bg: #F2F6F4;
+  --app-bg-grad: radial-gradient(circle at 12% 6%, rgba(190, 220, 210, 0.48) 0%, transparent 48%),
+                 radial-gradient(circle at 88% 18%, rgba(224, 234, 230, 0.5) 0%, transparent 46%),
+                 #F2F6F4;
+  --app-ink: #20332E;
+  --app-ice: #447A6D;
+  --app-ice-soft: rgba(68, 122, 109, 0.12);
+  --app-dock-active: #315D52;
+  --trough-bg: rgba(212, 224, 219, 0.56);
+  --mat-orb-tint: rgba(188, 224, 212, 0.48);
+}
+
+[data-material="ink"] {
+  --app-bg: #F6F4F0;
+  --app-bg-grad: radial-gradient(circle at 12% 6%, rgba(214, 210, 202, 0.42) 0%, transparent 48%),
+                 radial-gradient(circle at 88% 18%, rgba(234, 230, 223, 0.52) 0%, transparent 46%),
+                 #F6F4F0;
+  --app-ink: #1B1D20;
+  --app-ice: #2E3238;
+  --app-ice-soft: rgba(46, 50, 56, 0.1);
+  --app-dock-active: #1B1D20;
+  --trough-bg: rgba(222, 219, 212, 0.58);
+  --mat-orb-tint: rgba(212, 212, 215, 0.4);
+}
+
+[data-material="stone"] {
+  --app-bg: #F5F3EE;
+  --app-bg-grad: radial-gradient(circle at 12% 6%, rgba(216, 204, 188, 0.46) 0%, transparent 48%),
+                 radial-gradient(circle at 88% 18%, rgba(234, 226, 215, 0.5) 0%, transparent 46%),
+                 #F5F3EE;
+  --app-ink: #342E27;
+  --app-ice: #74624E;
+  --app-ice-soft: rgba(116, 98, 78, 0.13);
+  --app-dock-active: #5A4B3B;
+  --trough-bg: rgba(225, 218, 208, 0.58);
+  --mat-orb-tint: rgba(222, 208, 190, 0.46);
+}
+
+[data-material="sand"] {
+  --app-bg: #F7F4EE;
+  --app-bg-grad: radial-gradient(circle at 12% 6%, rgba(230, 218, 198, 0.5) 0%, transparent 48%),
+                 radial-gradient(circle at 88% 18%, rgba(240, 233, 221, 0.52) 0%, transparent 46%),
+                 #F7F4EE;
+  --app-ink: #332F2A;
+  --app-ice: #7F6D56;
+  --app-ice-soft: rgba(127, 109, 86, 0.13);
+  --app-dock-active: #635441;
+  --trough-bg: rgba(228, 221, 208, 0.58);
+  --mat-orb-tint: rgba(234, 222, 200, 0.48);
+}
+
+[data-material="linen"] {
+  --app-bg: #F7F5F2;
+  --app-bg-grad: radial-gradient(circle at 12% 6%, rgba(236, 222, 214, 0.46) 0%, transparent 48%),
+                 radial-gradient(circle at 88% 18%, rgba(238, 232, 224, 0.52) 0%, transparent 46%),
+                 #F7F5F2;
+  --app-ink: #38302B;
+  --app-ice: #856B5E;
+  --app-ice-soft: rgba(133, 107, 94, 0.13);
+  --app-dock-active: #6B5449;
+  --trough-bg: rgba(228, 221, 214, 0.58);
+  --mat-orb-tint: rgba(242, 228, 218, 0.48);
+}
+
+[data-material="slate"] {
+  --app-bg: #F1F3F6;
+  --app-bg-grad: radial-gradient(circle at 12% 6%, rgba(182, 196, 214, 0.44) 0%, transparent 48%),
+                 radial-gradient(circle at 88% 18%, rgba(214, 220, 228, 0.48) 0%, transparent 46%),
+                 #F1F3F6;
+  --app-ink: #1A2029;
+  --app-ice: #3E4F66;
+  --app-ice-soft: rgba(62, 79, 102, 0.13);
+  --app-dock-active: #2B394A;
+  --trough-bg: rgba(212, 218, 226, 0.58);
+  --mat-orb-tint: rgba(186, 200, 218, 0.44);
+}
+
+/* ================= OBSIDIAN SMOKED-GLASS DARK MODE (TRUE TRANSLUCENT VISIONOS GLASS) ================= */
+[data-app-theme="dark"] {
+  --app-bg: #0D1013;
+  --app-bg-grad: radial-gradient(circle at 18% 12%, rgba(74, 120, 166, 0.24) 0%, transparent 48%),
+                 radial-gradient(circle at 86% 68%, rgba(64, 98, 138, 0.16) 0%, transparent 50%),
+                 radial-gradient(circle at 50% 100%, rgba(42, 62, 86, 0.18) 0%, transparent 52%),
+                 #0D1013;
+  --app-surface: linear-gradient(162deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.032) 55%, rgba(255, 255, 255, 0.048) 100%);
+  --app-surface-solid: #181C22;
+  --app-surface-2: rgba(255, 255, 255, 0.065);
+  --app-border: rgba(255, 255, 255, 0.11);
+  --app-hairline: rgba(255, 255, 255, 0.08);
+  --app-text: #F2F4F8;
+  --app-text-2: #AEB8C4;
+  --app-text-3: #808B99;
+  --app-nav-inactive: #94A0AE;
+  --app-dock-active: #FFFFFF;
+  --app-ink: #EEF2F7;
+  --app-ink-soft: rgba(255, 255, 255, 0.1);
+  --app-ice: #8BBFF0;
+  --app-ice-soft: rgba(139, 191, 240, 0.16);
+  --app-amber: #E5A675;
+  --app-amber-soft: rgba(229, 166, 117, 0.16);
+  --app-plum: #C0ABD9;
+  --app-plum-soft: rgba(192, 171, 217, 0.16);
+  /* Clean refined glass shadow without murky dark halo */
+  --app-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.15),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.03);
+  --stage-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+
+  /* Soft luminous primary button in dark mode (NO glaring pure-white rectangle!) */
+  --btn-primary-bg: linear-gradient(155deg, rgba(139, 191, 240, 0.28) 0%, rgba(139, 191, 240, 0.14) 100%);
+  --btn-primary-text: #F2F7FC;
+  --btn-primary-border: rgba(139, 191, 240, 0.36);
+
+  --trough-bg: rgba(0, 0, 0, 0.32);
+  --trough-shadow: inset 0 1.5px 4px rgba(0, 0, 0, 0.52), inset 0 -1px 0 rgba(255, 255, 255, 0.07);
+  --ceramic-pill-bg: linear-gradient(170deg, rgba(255, 255, 255, 0.17) 0%, rgba(255, 255, 255, 0.08) 100%);
+  --ceramic-pill-shadow: 0 3px 10px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  --dock-bg: linear-gradient(175deg, rgba(28, 33, 40, 0.72) 0%, rgba(18, 22, 27, 0.82) 100%);
+  --dock-border: rgba(255, 255, 255, 0.13);
+  --dock-lens-bg: linear-gradient(170deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.07) 100%);
+  --dock-lens-border: rgba(255, 255, 255, 0.22);
+  --dock-lens-shadow: 0 3px 12px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+[data-app-theme="dark"][data-material="moss"]    { --app-ice: #98CC8A; --app-ice-soft: rgba(152, 204, 138, 0.16); --btn-primary-bg: linear-gradient(155deg, rgba(152, 204, 138, 0.28), rgba(110, 168, 96, 0.14)); --btn-primary-border: rgba(152, 204, 138, 0.36); --app-bg-grad: radial-gradient(circle at 18% 10%, rgba(92, 148, 76, 0.28) 0%, transparent 48%), radial-gradient(circle at 82% 72%, rgba(72, 118, 62, 0.18) 0%, transparent 50%), #0B0F0C; }
+[data-app-theme="dark"][data-material="amber"]   { --app-ice: #EDB674; --app-ice-soft: rgba(237, 182, 116, 0.16); --btn-primary-bg: linear-gradient(155deg, rgba(237, 182, 116, 0.28), rgba(196, 132, 58, 0.14)); --btn-primary-border: rgba(237, 182, 116, 0.36); --app-bg-grad: radial-gradient(circle at 18% 10%, rgba(192, 124, 46, 0.28) 0%, transparent 48%), radial-gradient(circle at 82% 72%, rgba(150, 96, 36, 0.18) 0%, transparent 50%), #120F0C; }
+[data-app-theme="dark"][data-material="celadon"] { --app-ice: #94CDBF; --app-ice-soft: rgba(148, 205, 191, 0.16); --btn-primary-bg: linear-gradient(155deg, rgba(148, 205, 191, 0.28), rgba(92, 158, 142, 0.14)); --btn-primary-border: rgba(148, 205, 191, 0.36); --app-bg-grad: radial-gradient(circle at 18% 10%, rgba(78, 144, 128, 0.26) 0%, transparent 48%), radial-gradient(circle at 82% 72%, rgba(62, 116, 102, 0.16) 0%, transparent 50%), #0C1110; }
+[data-app-theme="dark"][data-material="stone"]   { --app-ice: #D1C1AD; --app-ice-soft: rgba(209, 193, 173, 0.16); --btn-primary-bg: linear-gradient(155deg, rgba(209, 193, 173, 0.26), rgba(150, 132, 110, 0.14)); --btn-primary-border: rgba(209, 193, 173, 0.34); --app-bg-grad: radial-gradient(circle at 18% 10%, rgba(142, 122, 98, 0.24) 0%, transparent 48%), radial-gradient(circle at 82% 72%, rgba(108, 92, 74, 0.16) 0%, transparent 50%), #100F0E; }
+[data-app-theme="dark"][data-material="sand"]    { --app-ice: #DECDB5; --app-ice-soft: rgba(222, 205, 181, 0.16); --btn-primary-bg: linear-gradient(155deg, rgba(222, 205, 181, 0.26), rgba(164, 144, 118, 0.14)); --btn-primary-border: rgba(222, 205, 181, 0.34); --app-bg-grad: radial-gradient(circle at 18% 10%, rgba(156, 136, 108, 0.24) 0%, transparent 48%), radial-gradient(circle at 82% 72%, rgba(118, 102, 82, 0.16) 0%, transparent 50%), #11100E; }
+[data-app-theme="dark"][data-material="linen"]   { --app-ice: #E0CBBF; --app-ice-soft: rgba(224, 203, 191, 0.16); --btn-primary-bg: linear-gradient(155deg, rgba(224, 203, 191, 0.26), rgba(166, 138, 124, 0.14)); --btn-primary-border: rgba(224, 203, 191, 0.34); --app-bg-grad: radial-gradient(circle at 18% 10%, rgba(156, 128, 114, 0.24) 0%, transparent 48%), radial-gradient(circle at 82% 72%, rgba(118, 96, 86, 0.16) 0%, transparent 50%), #110F0F; }
+[data-app-theme="dark"][data-material="ink"]     { --app-ice: #DCE0E6; --app-ice-soft: rgba(220, 224, 230, 0.15); --btn-primary-bg: linear-gradient(155deg, rgba(220, 224, 230, 0.22), rgba(160, 166, 176, 0.12)); --btn-primary-border: rgba(220, 224, 230, 0.3); --app-bg-grad: radial-gradient(circle at 18% 10%, rgba(120, 126, 138, 0.22) 0%, transparent 48%), radial-gradient(circle at 82% 72%, rgba(88, 92, 102, 0.15) 0%, transparent 50%), #0E0F11; }
+[data-app-theme="dark"][data-material="slate"]   { --app-ice: #A5BEDB; --app-ice-soft: rgba(165, 190, 219, 0.16); --btn-primary-bg: linear-gradient(155deg, rgba(165, 190, 219, 0.26), rgba(104, 130, 162, 0.14)); --btn-primary-border: rgba(165, 190, 219, 0.34); --app-bg-grad: radial-gradient(circle at 18% 10%, rgba(86, 112, 146, 0.26) 0%, transparent 48%), radial-gradient(circle at 82% 72%, rgba(62, 82, 108, 0.16) 0%, transparent 50%), #0C0F14; }
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  background: var(--app-bg);
+  color: var(--app-text);
+}
+
+.app-bg { background: var(--app-bg-grad); transition: background 0.45s ease; }
+
+.ice-card {
+  background: var(--app-surface);
+  backdrop-filter: blur(24px) saturate(1.45);
+  -webkit-backdrop-filter: blur(24px) saturate(1.45);
+  border: 1px solid var(--app-border);
+  box-shadow: var(--app-shadow);
+}
+
+/* Lighter refined glass for compact pills (no murky heavy halo) */
+button.rounded-full.ice-card {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+/* Liquid Glass Orb — exclusively for the top-right circular material button */
+.liquid-glass-orb {
+  position: relative;
+  overflow: hidden;
+  background: radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.46) 48%, var(--mat-orb-tint) 100%);
+  backdrop-filter: blur(26px) saturate(1.9);
+  -webkit-backdrop-filter: blur(26px) saturate(1.9);
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  box-shadow:
+    0 6px 18px rgba(26, 40, 58, 0.12),
+    inset 0 2px 3px rgba(255, 255, 255, 0.96),
+    inset 0 -2px 4px rgba(45, 72, 105, 0.1);
+}
+[data-app-theme="dark"] .liquid-glass-orb {
+  background: radial-gradient(circle at 30% 24%, rgba(255, 255, 255, 0.22) 0%, var(--app-ice-soft) 52%, rgba(255, 255, 255, 0.04) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.3),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.32),
+    inset 0 -1.5px 3px rgba(0, 0, 0, 0.22);
+}
+
+/* ================= SCULPTED CERAMIC / OBSIDIAN CATEGORY TROUGH ================= */
+.cat-trough {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--trough-bg);
+  box-shadow: var(--trough-shadow);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  overflow: hidden;
+}
+
+.cat-ceramic-pill {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  border-radius: 999px;
+  background: var(--ceramic-pill-bg);
+  box-shadow: var(--ceramic-pill-shadow);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  pointer-events: none;
+  will-change: transform, width;
+}
+[data-app-theme="dark"] .cat-ceramic-pill {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.cat-trough-tab {
+  position: relative;
+  z-index: 10;
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6.5px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+  color: var(--app-text-2);
+  transition: color 0.22s ease;
+}
+.cat-trough-tab.is-active {
+  color: var(--app-text);
+  font-weight: 600;
+}
+[data-app-theme="dark"] .cat-trough-tab.is-active {
+  color: #FFFFFF;
+}
+
+.cat-active-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--app-ice);
+  box-shadow: 0 0 6px var(--app-ice);
+  flex-shrink: 0;
+}
+
+/* ================= ARCHITECTURAL LIQUID GLASS FLOATING DOCK ================= */
+.liquid-dock {
+  position: absolute;
+  overflow: hidden;
+  background: var(--dock-bg);
+  backdrop-filter: blur(32px) saturate(1.8);
+  -webkit-backdrop-filter: blur(32px) saturate(1.8);
+  border: 1px solid var(--dock-border);
+  box-shadow:
+    0 2px 6px rgba(20, 28, 38, 0.06),
+    0 14px 36px rgba(20, 28, 38, 0.11),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.92);
+}
+[data-app-theme="dark"] .liquid-dock {
+  box-shadow:
+    0 4px 10px rgba(0, 0, 0, 0.36),
+    0 16px 40px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.11);
+}
+
+.liquid-dock-lens {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 6px;
+  border-radius: 22px;
+  background: var(--dock-lens-bg);
+  border: 1px solid var(--dock-lens-border);
+  box-shadow: var(--dock-lens-shadow);
+  pointer-events: none;
+  will-change: transform, width;
+}
+
+/* ================= UTILITY CLASSES ================= */
+.ice-surface-2 { background: var(--app-surface-2); }
+.app-hairline { border-color: var(--app-hairline); }
+.app-text { color: var(--app-text); }
+.app-text-2 { color: var(--app-text-2); }
+.app-text-3 { color: var(--app-text-3); }
+.app-ink { color: var(--app-ink); }
+.app-ink-bg { background-color: var(--app-ink); color: var(--app-bg); }
+[data-app-theme="dark"] .app-ink-bg {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  border: 1px solid var(--btn-primary-border);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 4px 14px rgba(0, 0, 0, 0.24);
+}
+.app-ink-soft { background: var(--app-ink-soft); color: var(--app-ink); }
+.app-ice { color: var(--app-ice); }
+.app-ice-soft { background: var(--app-ice-soft); color: var(--app-ice); }
+.app-amber { color: var(--app-amber); }
+.app-amber-soft { background: var(--app-amber-soft); color: var(--app-amber); }
+.app-plum { color: var(--app-plum); }
+.app-plum-soft { background: var(--app-plum-soft); color: var(--app-plum); }
+
+.stage-card {
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.25s ease;
+}
+.stage-card:hover {
+  transform: translateY(-1.5px);
+  box-shadow: var(--stage-shadow);
+}
+
+@keyframes liquidScreenIn {
+  0% { opacity: 0.25; transform: translateY(6px) scale(0.99); filter: blur(2px); }
+  100% { opacity: 1; transform: none; filter: none; }
+}
+.liquid-screen-enter {
+  animation: liquidScreenIn 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes inkWashIn {
+  0% { opacity: 0.25; transform: translateY(5px) scale(0.988); filter: blur(2px); }
+  100% { opacity: 1; transform: none; filter: none; }
+}
+.ink-wash-anim { animation: inkWashIn 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
+
+/* High-opacity crisp modal sheet surface so underlying page text never bleeds through */
+.sheet-surface {
+  background: rgba(252, 251, 249, 0.97);
+  backdrop-filter: blur(26px) saturate(1.15);
+  -webkit-backdrop-filter: blur(26px) saturate(1.15);
+  border-top: 1px solid rgba(255, 255, 255, 0.96);
+  box-shadow: 0 -10px 36px rgba(18, 24, 34, 0.14);
+}
+[data-app-theme="dark"] .sheet-surface {
+  background: rgba(20, 24, 30, 0.97);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.56);
+}
+
+.cloze-chip {
+  display: inline-block;
+  padding: 0 7px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: all 0.22s ease;
+  font-weight: 500;
+  margin: 0 2px;
+  user-select: none;
+}
+.cloze-hidden {
+  background: var(--app-amber-soft);
+  color: transparent;
+  border-bottom: 1.5px solid var(--app-amber);
+}
+.cloze-revealed {
+  background: var(--app-ice-soft);
+  color: var(--app-ice);
+  border-bottom: 1.5px solid transparent;
+}
+
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+@keyframes wave {
+  0%, 100% { transform: scaleY(0.3); }
+  50% { transform: scaleY(1); }
+}
+.wave-bar {
+  transform-origin: bottom;
+  animation: wave 1.15s ease-in-out infinite;
+}
+.wave-paused .wave-bar {
+  animation-play-state: paused;
+  transform: scaleY(0.3);
+}

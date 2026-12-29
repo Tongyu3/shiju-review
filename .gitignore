@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Production web bundle (rebuilt on CI / cap sync)
+dist/
+*.tsbuildinfo
+
+# Local Android / Gradle build outputs & machine-specific SDK path
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/capacitor-cordova-android-plugins/
+
+# Local iOS build outputs & Pods
+ios/App/build/
+ios/App/Pods/
+ios/App/App/public/
+ios/App/App/capacitor.config.json
+
+# Compiled installers (published via Releases / GitHub Actions artifacts)
+*.apk
+*.aab
+*.ipa
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

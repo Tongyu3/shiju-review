@@ -1,0 +1,651 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import type { BreezeVoice, TtsConfig } from '../types';
+import { buildAudioCacheKey, getCachedAudio, saveCachedAudio } from './audioCache';
+
+export const DEFAULT_BREEZE_API_URL = 'https://api.breeze.blue/v1';
+
+export interface SmartToneResult {
+  label: string;
+  instruction: string;
+  rateFactor: number;
+  pitch: number;
+}
+
+export interface DetectedBreezeModel {
+  id: string;
+  name: string;
+}
+
+export interface SpeakResult {
+  source: 'cache' | 'breeze' | 'system';
+  cacheKey: string;
+  toneLabel: string;
+  breezeError?: string;
+}
+
+interface NativeBridge {
+  playBase64Audio?: (base64Audio: string, speed: number, playbackId: string) => boolean;
+  stopNativeAudio?: () => void;
+  speakNative?: (
+    text: string,
+    lang: string,
+    rate: number,
+    pitch: number,
+    utteranceId: string
+  ) => boolean;
+  stopNativeSpeak?: () => void;
+}
+
+function getNativeBridge(): NativeBridge | undefined {
+  return (window as unknown as { ShijuNative?: NativeBridge }).ShijuNative;
+}
+
+export function normalizeBreezeBaseUrl(rawUrl: string): string {
+  let clean = (rawUrl || DEFAULT_BREEZE_API_URL).trim().replace(/\/+$/, '');
+  if (!clean) clean = DEFAULT_BREEZE_API_URL;
+  clean = clean
+    .replace(/\/text-to-speech\/.*$/i, '')
+    .replace(/\/audio\/speech$/i, '')
+    .replace(/\/models$/i, '')
+    .replace(/\/voices$/i, '');
+  if (!/\/v\d+(?:alpha|beta)?$/i.test(clean) && /breeze\.blue/i.test(clean)) {
+    clean = `${clean}/v1`;
+  }
+  return clean;
+}
+
+function isOpenAiSpeechUrl(rawUrl: string): boolean {
+  return /\/audio\/speech$/i.test(rawUrl.trim());
+}
+
+export function detectSmartTone(text: string): SmartToneResult {
+  const isEnglish =
+    /[a-zA-Z]{4,}/.test(text) && (text.match(/[a-zA-Z]/g)?.length || 0) > text.length * 0.45;
+  if (isEnglish) {
+    return {
+      label: '清晰英文领读',
+      instruction: 'Read clearly in natural academic English with steady pacing and crisp articulation.',
+      rateFactor: 0.95,
+      pitch: 1.0,
+    };
+  }
+  if (/(必须|唯一标准|根本|无效|禁止|核心|本质)/.test(text)) {
+    return {
+      label: '重点强调讲解',
+      instruction: '用清晰笃定、略带重点强调的讲师语气朗读考点。',
+      rateFactor: 0.96,
+      pitch: 1.02,
+    };
+  }
+  if (/(第一|第二|一、|二、|包括|分为)/.test(text)) {
+    return {
+      label: '条理分明宣读',
+      instruction: '用条理清晰、层次分明的播音语气朗读，在分点处自然略作停顿。',
+      rateFactor: 1.0,
+      pitch: 1.0,
+    };
+  }
+  return {
+    label: '沉稳柔和伴读',
+    instruction: '用温和沉稳、适合长时间复习磨耳朵的语气自然朗读。',
+    rateFactor: 1.0,
+    pitch: 1.0,
+  };
+}
+
+let activeAudioEl: HTMLAudioElement | null = null;
+let activeObjectUrl: string | null = null;
+let activeNativeTtsCleanup: (() => void) | null = null;
+let activeNativeAudioCleanup: (() => void) | null = null;
+let cachedFallbackBreezeVoiceId: string | null = null;
+
+export function stopAllPlayback(): void {
+  if (activeAudioEl) {
+    activeAudioEl.pause();
+    activeAudioEl.onended = null;
+    activeAudioEl.onerror = null;
+    activeAudioEl = null;
+  }
+  if (activeObjectUrl) {
+    URL.revokeObjectURL(activeObjectUrl);
+    activeObjectUrl = null;
+  }
+  if (activeNativeAudioCleanup) {
+    activeNativeAudioCleanup();
+    activeNativeAudioCleanup = null;
+  }
+  if (activeNativeTtsCleanup) {
+    activeNativeTtsCleanup();
+    activeNativeTtsCleanup = null;
+  }
+  getNativeBridge()?.stopNativeAudio?.();
+  getNativeBridge()?.stopNativeSpeak?.();
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+  }
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('音频编码失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function playBlob(blob: Blob, speed: number): Promise<void> {
+  stopAllPlayback();
+
+  // 1. On Android APK, play through real native MediaPlayer (immune to WebView autoplay & codec blocks!)
+  const bridge = getNativeBridge();
+  if (bridge?.playBase64Audio) {
+    const b64 = await blobToBase64(blob);
+    await new Promise<void>((resolve, reject) => {
+      const playId = `aud_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      let settled = false;
+      const cleanup = () => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('shiju-audio-done', onDone);
+        window.clearTimeout(timer);
+        if (activeNativeAudioCleanup === cleanup) activeNativeAudioCleanup = null;
+      };
+      const onDone = (ev: Event) => {
+        const detail = (ev as CustomEvent<{ id?: string; ok?: boolean; err?: string }>).detail;
+        if (!detail?.id || detail.id === playId) {
+          cleanup();
+          if (detail?.ok === false) reject(new Error(detail.err || '原生播放器播放失败'));
+          else resolve();
+        }
+      };
+      const timer = window.setTimeout(() => {
+        cleanup();
+        resolve();
+      }, 65000);
+      activeNativeAudioCleanup = () => {
+        cleanup();
+        resolve();
+      };
+      window.addEventListener('shiju-audio-done', onDone);
+      const started = bridge.playBase64Audio!(b64, speed || 1.0, playId);
+      if (!started) {
+        cleanup();
+        reject(new Error('原生音频启动失败'));
+      }
+    });
+    return;
+  }
+
+  // 2. Web / iOS browser HTML5 Audio playback
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    activeObjectUrl = url;
+    const audio = new Audio(url);
+    audio.volume = 1.0;
+    audio.playbackRate = Math.max(0.5, Math.min(2.0, speed || 1.0));
+    activeAudioEl = audio;
+    audio.onended = () => {
+      if (activeObjectUrl === url) {
+        URL.revokeObjectURL(url);
+        activeObjectUrl = null;
+      }
+      resolve();
+    };
+    audio.onerror = () => {
+      if (activeObjectUrl === url) {
+        URL.revokeObjectURL(url);
+        activeObjectUrl = null;
+      }
+      reject(new Error('音频解码或播放失败'));
+    };
+    const p = audio.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch((err) => {
+        if (activeObjectUrl === url) {
+          URL.revokeObjectURL(url);
+          activeObjectUrl = null;
+        }
+        reject(err instanceof Error ? err : new Error('音频播放被浏览器拦截'));
+      });
+    }
+  });
+}
+
+function speakWithSystemTts(text: string, speed: number, tone: SmartToneResult): Promise<void> {
+  return new Promise((resolve) => {
+    stopAllPlayback();
+    const isEnglish = tone.label.includes('英文');
+    const lang = isEnglish ? 'en-US' : 'zh-CN';
+    const rate = Math.max(0.6, Math.min(2.0, (speed || 1.0) * tone.rateFactor));
+    const pitch = tone.pitch;
+
+    // 1. Prefer real Android native TextToSpeech when running inside Android APK!
+    const bridge = getNativeBridge();
+    if (bridge?.speakNative) {
+      const uttId = `utt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('shiju-tts-done', onDone);
+        window.clearTimeout(fallbackTimer);
+        if (activeNativeTtsCleanup === finish) activeNativeTtsCleanup = null;
+        resolve();
+      };
+      const onDone = (ev: Event) => {
+        const detail = (ev as CustomEvent<{ id?: string }>).detail;
+        if (!detail?.id || detail.id === uttId) {
+          finish();
+        }
+      };
+      // Safety fallback timeout in case OEM TTS engine never fires onDone
+      const estMs = Math.max(4000, Math.min(45000, text.length * 360));
+      const fallbackTimer = window.setTimeout(finish, estMs);
+      activeNativeTtsCleanup = finish;
+      window.addEventListener('shiju-tts-done', onDone);
+
+      const ok = bridge.speakNative(text, lang, rate, pitch, uttId);
+      if (ok) return;
+      finish();
+    }
+
+    // 2. Web / iOS browser speechSynthesis fallback
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setTimeout(resolve, 1200);
+      return;
+    }
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = lang;
+    utter.rate = rate;
+    utter.pitch = pitch;
+    utter.onend = () => resolve();
+    utter.onerror = () => resolve();
+    window.speechSynthesis.speak(utter);
+  });
+}
+
+async function nativeOrFetchJson(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = 15000
+): Promise<{ ok: boolean; status: number; data: unknown }> {
+  if (Capacitor.isNativePlatform()) {
+    const res = await CapacitorHttp.get({
+      url,
+      headers,
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+    });
+    let parsed: unknown = res.data;
+    if (typeof parsed === 'string') {
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {
+        // leave string
+      }
+    }
+    return { ok: res.status >= 200 && res.status < 300, status: res.status, data: parsed };
+  }
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method: 'GET', headers, signal: controller.signal });
+    const text = await res.text();
+    let parsed: unknown = text;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      // keep raw
+    }
+    return { ok: res.ok, status: res.status, data: parsed };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+/**
+ * Auto-detects available models & voices from https://api.breeze.blue/v1 (or any compatible endpoint)
+ * using xi-api-key + Bearer auth headers.
+ */
+export async function detectBreezeModelsAndVoices(
+  apiUrl: string,
+  apiKey: string
+): Promise<{
+  models: DetectedBreezeModel[];
+  voices: BreezeVoice[];
+  error?: string;
+}> {
+  const baseUrl = normalizeBreezeBaseUrl(apiUrl);
+  const key = apiKey.trim();
+  if (!key) {
+    return { models: [], voices: [], error: '请先填写 Breeze API Key' };
+  }
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'xi-api-key': key,
+    Authorization: `Bearer ${key}`,
+  };
+
+  let models: DetectedBreezeModel[] = [];
+  let voices: BreezeVoice[] = [];
+  let errMsg: string | undefined;
+
+  // 1. Fetch GET /v1/models
+  try {
+    const mRes = await nativeOrFetchJson(`${baseUrl}/models`, headers, 15000);
+    if (mRes.ok) {
+      const payload = mRes.data;
+      const list = Array.isArray(payload)
+        ? payload
+        : payload && typeof payload === 'object'
+        ? ((payload as Record<string, unknown>).models ||
+            (payload as Record<string, unknown>).data ||
+            []) as unknown[]
+        : [];
+      const seen = new Set<string>();
+      for (const item of list) {
+        if (typeof item === 'string' && item.trim() && !seen.has(item.trim())) {
+          seen.add(item.trim());
+          models.push({ id: item.trim(), name: item.trim() });
+        } else if (item && typeof item === 'object') {
+          const rec = item as Record<string, unknown>;
+          const id = String(rec.model_id || rec.id || rec.model || '').trim();
+          const name = String(rec.name || id).trim();
+          if (id && !seen.has(id)) {
+            seen.add(id);
+            models.push({ id, name });
+          }
+        }
+      }
+      // Put Breeze / TTS models at the top
+      models.sort((a, b) => {
+        const score = (id: string) =>
+          /breeze/i.test(id) ? 0 : /tts|speech|audio|voice/i.test(id) ? 1 : 2;
+        return score(a.id) - score(b.id) || a.id.localeCompare(b.id);
+      });
+    } else if (mRes.status === 401 || mRes.status === 403) {
+      errMsg = `API Key 鉴权失败 (${mRes.status})，请检查 Breeze Key 是否正确`;
+    } else {
+      errMsg = `模型检测返回状态码 ${mRes.status}`;
+    }
+  } catch (err) {
+    errMsg = `模型检测网络异常：${err instanceof Error ? err.message : '连接失败'}`;
+  }
+
+  // 2. Also fetch GET /v1/voices so BreezeBlue real voice_ids (voc_...) are auto-populated!
+  try {
+    const vRes = await nativeOrFetchJson(`${baseUrl}/voices`, headers, 15000);
+    if (vRes.ok) {
+      const payload = vRes.data;
+      const list = Array.isArray(payload)
+        ? payload
+        : payload && typeof payload === 'object'
+        ? ((payload as Record<string, unknown>).voices ||
+            (payload as Record<string, unknown>).data ||
+            []) as unknown[]
+        : [];
+      const seenVoices = new Set<string>();
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const voiceCode = String(rec.voice_id || rec.id || '').trim();
+        if (!voiceCode || seenVoices.has(voiceCode)) continue;
+        seenVoices.add(voiceCode);
+        const name = String(rec.name || voiceCode).trim();
+        const labels = rec.labels as Record<string, unknown> | undefined;
+        const style = String(
+          labels?.accent || labels?.style || labels?.use_case || rec.category || 'Breeze音色'
+        ).slice(0, 10);
+        voices.push({
+          id: `v_breeze_${voiceCode}`,
+          name,
+          voiceCode,
+          style,
+          isCustom: false,
+        });
+      }
+    }
+  } catch {
+    // Voices listing is optional; keep existing voices if unsupported
+  }
+
+  if (models.length === 0 && !errMsg) {
+    errMsg = '接口未返回模型列表，可手动输入 breeze-tts-2';
+  }
+
+  return { models, voices, error: models.length > 0 ? undefined : errMsg };
+}
+
+function base64ToBlob(b64: string, mime = 'audio/mpeg'): Blob {
+  const clean = b64.replace(/^data:audio\/[^;]+;base64,/, '').replace(/\s+/g, '');
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+async function fetchBreezeTtsBlob(
+  text: string,
+  config: TtsConfig,
+  voice: BreezeVoice,
+  tone: SmartToneResult
+): Promise<Blob> {
+  const key = config.apiKey.trim();
+  const rawUrl = (config.apiUrl || DEFAULT_BREEZE_API_URL).trim();
+  const useOpenAi = isOpenAiSpeechUrl(rawUrl);
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'audio/mpeg, audio/*, application/json',
+  };
+  if (key) {
+    headers['xi-api-key'] = key;
+    headers['Authorization'] = `Bearer ${key}`;
+  }
+
+  const requestBreezeWithVoice = async (targetVoiceCode: string): Promise<Blob> => {
+    let endpoint: string;
+    let payload: Record<string, unknown>;
+
+    if (useOpenAi) {
+      endpoint = rawUrl;
+      payload = {
+        model: config.model || 'breeze-tts-2',
+        input: text,
+        voice: targetVoiceCode,
+        speed: config.speed,
+        response_format: 'mp3',
+      };
+      if (config.smartTone) {
+        payload.instructions = tone.instruction;
+      }
+    } else {
+      // Official BreezeBlue REST API: POST https://api.breeze.blue/v1/text-to-speech/{voice_id}?output_format=mp3
+      const baseUrl = normalizeBreezeBaseUrl(rawUrl);
+      endpoint = `${baseUrl}/text-to-speech/${encodeURIComponent(targetVoiceCode)}?output_format=mp3`;
+      payload = {
+        text,
+        model_id: config.model || 'breeze-tts-2',
+      };
+    }
+
+    if (Capacitor.isNativePlatform()) {
+      const nativeRes = await CapacitorHttp.post({
+        url: endpoint,
+        headers,
+        data: payload,
+        responseType: 'blob',
+        connectTimeout: 15000,
+        readTimeout: 35000,
+      });
+      if (nativeRes.status < 200 || nativeRes.status >= 300) {
+        throw new Error(`Breeze TTS 返回 ${nativeRes.status}`);
+      }
+      const contentType = String(
+        nativeRes.headers['content-type'] || nativeRes.headers['Content-Type'] || ''
+      );
+      if (contentType.includes('application/json')) {
+        let json: Record<string, unknown> = {};
+        if (typeof nativeRes.data === 'string') {
+          const rawStr = nativeRes.data.trim().startsWith('{')
+            ? nativeRes.data
+            : atob(nativeRes.data);
+          json = JSON.parse(rawStr);
+        } else if (nativeRes.data && typeof nativeRes.data === 'object') {
+          json = nativeRes.data as Record<string, unknown>;
+        }
+        const b64 = (json.audio_base64 || json.audio) as string | undefined;
+        if (b64) return base64ToBlob(b64, 'audio/mpeg');
+        const audioUrl = (json.audio_url || json.url) as string | undefined;
+        if (audioUrl) {
+          const audioRes = await CapacitorHttp.get({ url: audioUrl, responseType: 'blob' });
+          return base64ToBlob(String(audioRes.data || ''), 'audio/mpeg');
+        }
+        throw new Error('Breeze TTS 返回 JSON 中无音频数据');
+      }
+      if (typeof nativeRes.data === 'string' && nativeRes.data.length > 32) {
+        return base64ToBlob(
+          nativeRes.data,
+          contentType.includes('audio/') ? contentType : 'audio/mpeg'
+        );
+      }
+      throw new Error('Breeze TTS 音频数据为空');
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.ok) {
+      throw new Error(`Breeze TTS 请求失败 (${res.status})`);
+    }
+
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const json = await res.json();
+      if (json.audio_base64 || json.audio) {
+        return base64ToBlob(json.audio_base64 || json.audio, 'audio/mpeg');
+      }
+      if (json.audio_url || json.url) {
+        const audioRes = await fetch(json.audio_url || json.url);
+        return await audioRes.blob();
+      }
+      throw new Error('Breeze TTS 返回格式未包含音频数据');
+    }
+
+    return await res.blob();
+  };
+
+  // Self-healing for BreezeBlue: if voiceCode is still a legacy placeholder (e.g. "breeze-female-lecture")
+  // or returns 400/404/422, automatically resolve a real voc_... voice_id from GET /v1/voices!
+  let initialVoice = voice.voiceCode;
+  if (!useOpenAi && initialVoice.startsWith('breeze-') && cachedFallbackBreezeVoiceId) {
+    initialVoice = cachedFallbackBreezeVoiceId;
+  }
+
+  try {
+    return await requestBreezeWithVoice(initialVoice);
+  } catch (firstErr) {
+    if (!useOpenAi && key) {
+      const detected = await detectBreezeModelsAndVoices(rawUrl, key);
+      const realVoice = detected.voices[0]?.voiceCode;
+      if (realVoice && realVoice !== initialVoice) {
+        cachedFallbackBreezeVoiceId = realVoice;
+        return await requestBreezeWithVoice(realVoice);
+      }
+    }
+    throw firstErr;
+  }
+}
+
+function sanitizeSpokenText(raw: string): string {
+  return raw
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/<img\b[^>]*>/gi, '')
+    .replace(/data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+/g, '')
+    .replace(/\[(图片|image|img|图\s*[\d.\-]*)\]/gi, '')
+    .replace(
+      /[（(]\s*(?:如图|见图|详见图|见下图|见上图|见右图|见左图|图|表|Fig\.?|Figure)\s*[\d一二三四五六七八九十.\-]*\s*(?:所示)?\s*[)）]/gi,
+      ''
+    )
+    .replace(/[\uFFFC]/g, '')
+    .trim();
+}
+
+/**
+ * Generates (only once!) or replays cached audio for a sentence card.
+ * If already cached in IndexedDB for (text + voiceCode), zero Breeze TTS API calls are made!
+ */
+export async function speakCardSentence(
+  rawText: string,
+  config: TtsConfig,
+  options?: {
+    forceRegenerate?: boolean;
+    onStage?: (stage: 'cache' | 'generating' | 'playing' | 'system') => void;
+  }
+): Promise<SpeakResult> {
+  const text = sanitizeSpokenText(rawText);
+  if (!text) {
+    return { source: 'system', cacheKey: '', toneLabel: '空白' };
+  }
+  const voice =
+    config.voices.find((v) => v.id === config.activeVoiceId) ||
+    config.voices[0] || {
+      id: 'default',
+      name: '默认音色',
+      style: '讲师',
+      voiceCode: 'breeze-female-lecture',
+    };
+
+  const tone = config.smartTone
+    ? detectSmartTone(text)
+    : { label: '标准朗读', instruction: '', rateFactor: 1.0, pitch: 1.0 };
+
+  const cacheKey = buildAudioCacheKey(
+    text,
+    voice.voiceCode,
+    config.smartTone ? tone.label : 'plain'
+  );
+
+  // 1. Check persistent IndexedDB cache first -> ZERO API calls on replay!
+  if (config.provider === 'breeze' && !options?.forceRegenerate) {
+    const cached = await getCachedAudio(cacheKey);
+    if (cached && cached.blob.size > 0) {
+      options?.onStage?.('cache');
+      await playBlob(cached.blob, config.speed);
+      return { source: 'cache', cacheKey, toneLabel: tone.label };
+    }
+  }
+
+  // 2. If user configured Breeze TTS API Key, generate ONCE and persist into IndexedDB
+  if (config.provider === 'breeze' && config.apiKey.trim()) {
+    try {
+      options?.onStage?.('generating');
+      const blob = await fetchBreezeTtsBlob(text, config, voice, tone);
+      await saveCachedAudio(cacheKey, blob, voice.voiceCode, text);
+      options?.onStage?.('playing');
+      await playBlob(blob, config.speed);
+      return { source: 'breeze', cacheKey, toneLabel: tone.label };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : '请求失败';
+      // Fall back to real Android native TTS so the student STILL hears the sentence!
+      options?.onStage?.('system');
+      await speakWithSystemTts(text, config.speed, tone);
+      return { source: 'system', cacheKey, toneLabel: tone.label, breezeError: errMsg };
+    }
+  }
+
+  // 3. Offline Android native TTS (or Web SpeechSynthesis on desktop)
+  options?.onStage?.('system');
+  await speakWithSystemTts(text, config.speed, tone);
+  return { source: 'system', cacheKey, toneLabel: tone.label };
+}
