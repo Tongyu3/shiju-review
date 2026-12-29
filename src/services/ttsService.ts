@@ -223,6 +223,15 @@ async function playBlob(blob: Blob, speed: number): Promise<void> {
 function speakWithSystemTts(text: string, speed: number, tone: SmartToneResult): Promise<void> {
   return new Promise((resolve) => {
     stopAllPlayback();
+    // Strip Breeze vocal cue tags so offline Android TTS never reads literal "[笑]"
+    const cleanText = text
+      .replace(/\[(笑|轻笑|叹气|轻叹|咳嗽|清嗓子|低语)\]/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (!cleanText) {
+      resolve();
+      return;
+    }
     const isEnglish = tone.label.includes('英文');
     const lang = isEnglish ? 'en-US' : 'zh-CN';
     const rate = Math.max(0.6, Math.min(2.0, (speed || 1.0) * tone.rateFactor));
@@ -248,12 +257,12 @@ function speakWithSystemTts(text: string, speed: number, tone: SmartToneResult):
         }
       };
       // Safety fallback timeout in case OEM TTS engine never fires onDone
-      const estMs = Math.max(4000, Math.min(45000, text.length * 360));
+      const estMs = Math.max(4000, Math.min(45000, cleanText.length * 360));
       const fallbackTimer = window.setTimeout(finish, estMs);
       activeNativeTtsCleanup = finish;
       window.addEventListener('shiju-tts-done', onDone);
 
-      const ok = bridge.speakNative(text, lang, rate, pitch, uttId);
+      const ok = bridge.speakNative(cleanText, lang, rate, pitch, uttId);
       if (ok) return;
       finish();
     }
@@ -263,7 +272,7 @@ function speakWithSystemTts(text: string, speed: number, tone: SmartToneResult):
       setTimeout(resolve, 1200);
       return;
     }
-    const utter = new SpeechSynthesisUtterance(text);
+    const utter = new SpeechSynthesisUtterance(cleanText);
     utter.lang = lang;
     utter.rate = rate;
     utter.pitch = pitch;
@@ -459,6 +468,11 @@ async function fetchBreezeTtsBlob(
     targetVoiceCode: string
   ): Promise<Blob> => {
     const baseUrl = normalizeBreezeBaseUrl(rawUrl);
+    // Strip Breeze-specific Chinese vocal tags like [笑]/[叹气] for OpenAI/Azure endpoints so they aren't read literally
+    const preparedText =
+      protocol === 'openai'
+        ? text.replace(/\[(笑|轻笑|叹气|轻叹|咳嗽|清嗓子|低语)\]/g, '').replace(/\s{2,}/g, ' ').trim()
+        : text;
     let endpoint: string;
     let payload: Record<string, unknown>;
 
@@ -466,7 +480,7 @@ async function fetchBreezeTtsBlob(
       endpoint = isOpenAiSpeechUrl(rawUrl) ? rawUrl : `${baseUrl}/audio/speech`;
       payload = {
         model: config.model || 'breeze-tts-2',
-        input: text,
+        input: preparedText,
         voice: targetVoiceCode,
         speed: config.speed,
         response_format: 'mp3',
@@ -478,7 +492,7 @@ async function fetchBreezeTtsBlob(
       // Official BreezeBlue REST API: POST https://api.breeze.blue/v1/text-to-speech/{voice_id}?output_format=mp3
       endpoint = `${baseUrl}/text-to-speech/${encodeURIComponent(targetVoiceCode)}?output_format=mp3`;
       payload = {
-        text,
+        text: preparedText,
         model_id: config.model || 'breeze-tts-2',
       };
     }

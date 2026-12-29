@@ -1,10 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { BreezeVoice, LoopMode, StudyCard, StudyDeck, TtsConfig } from '../types';
+import type {
+  AiExtractConfig,
+  AsmrPersona,
+  AsmrSettings,
+  AsmrStory,
+  BreezeVoice,
+  LoopMode,
+  StudyCard,
+  StudyDeck,
+  SubjectSpace,
+  TtsConfig,
+} from '../types';
 import {
   buildAudioCacheKey,
   listCachedKeys,
 } from '../services/audioCache';
 import { detectSmartTone, speakCardSentence, stopAllPlayback } from '../services/ttsService';
+import { AsmrView } from './AsmrView';
 import {
   IconClock,
   IconMic,
@@ -15,30 +27,66 @@ import {
   IconRefresh,
   IconRepeat,
   IconSliders,
+  IconSparkle,
   IconSpeed,
 } from './Icons';
 
 interface PlayerViewProps {
+  activeSubject: SubjectSpace;
+  activeSubcategory: string;
   deck: StudyDeck | null;
   cards: StudyCard[];
+  allCards: StudyCard[];
+  allDecks: StudyDeck[];
   initialCardId: string | null;
   autoPlayNonce?: number;
   ttsConfig: TtsConfig;
+  aiConfig: AiExtractConfig;
+  asmrPersonas: AsmrPersona[];
+  activeAsmrPersonaId: string;
+  asmrStories: AsmrStory[];
+  asmrSettings: AsmrSettings;
+  onUpdateAsmrSettings: (next: AsmrSettings) => void;
+  onSelectAsmrPersona: (personaId: string) => void;
+  onSaveAsmrPersona: (persona: AsmrPersona) => void;
+  onDeleteAsmrPersona: (personaId: string) => void;
+  onSaveAsmrStory: (story: AsmrStory) => void;
+  onUpdateAsmrStory: (story: AsmrStory) => void;
+  onDeleteAsmrStory: (storyId: string) => void;
   onUpdateTtsConfig: (next: TtsConfig) => void;
+  onOpenAiConfig: () => void;
   onOpenTtsConfig: () => void;
   onGoImport: () => void;
 }
 
 export const PlayerView: React.FC<PlayerViewProps> = ({
+  activeSubject,
+  activeSubcategory,
   deck,
   cards,
+  allCards,
+  allDecks,
   initialCardId,
   autoPlayNonce = 0,
   ttsConfig,
+  aiConfig,
+  asmrPersonas,
+  activeAsmrPersonaId,
+  asmrStories,
+  asmrSettings,
+  onUpdateAsmrSettings,
+  onSelectAsmrPersona,
+  onSaveAsmrPersona,
+  onDeleteAsmrPersona,
+  onSaveAsmrStory,
+  onUpdateAsmrStory,
+  onDeleteAsmrStory,
   onUpdateTtsConfig,
+  onOpenAiConfig,
   onOpenTtsConfig,
   onGoImport,
 }) => {
+  const [playerMode, setPlayerMode] = useState<'standard' | 'asmr'>('standard');
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [stageText, setStageText] = useState<string>('就绪');
@@ -81,6 +129,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   useEffect(() => {
     if (autoPlayNonce > 0 && autoPlayNonce !== handledAutoPlayRef.current && cards.length > 0) {
       handledAutoPlayRef.current = autoPlayNonce;
+      setPlayerMode('standard');
       const startIdx = initialCardId
         ? Math.max(0, cards.findIndex((c) => c.id === initialCardId))
         : 0;
@@ -222,9 +271,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         {/* Always-Visible Header with Direct Breeze TTS Settings Entry */}
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h2 className="text-base font-semibold">语音磨耳朵</h2>
+            <h2 className="text-base font-semibold">
+              {playerMode === 'asmr' ? '剧情 ASMR 伴读' : '语音磨耳朵'}
+            </h2>
             <p className="text-xs app-text-2 truncate">
-              {currentCard
+              {playerMode === 'asmr'
+                ? `${deck?.title || '自选卡组'} · 自定义人设 · 断续渗透 + 终局串联`
+                : currentCard
                 ? `${deck?.title || '复习卡组'} · ${String(currentIndex + 1).padStart(2, '0')} / ${String(cards.length).padStart(2, '0')}`
                 : isBreezeReady
                 ? `Breeze TTS 已就绪 · ${activeVoice.name}`
@@ -247,8 +300,67 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           </button>
         </div>
 
-        {/* Empty State WITH Direct TTS Config + Voice Preview & Import Entry */}
-        {!currentCard ? (
+        {/* Clean 2-Mode Capsule Switcher: 标准磨耳朵 | 剧情 ASMR */}
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl ice-surface-2 text-xs font-medium">
+          <button
+            type="button"
+            onClick={() => {
+              if (playerMode !== 'standard') {
+                stopPlayback();
+                setPlayerMode('standard');
+              }
+            }}
+            className={`py-2 rounded-xl transition flex items-center justify-center gap-1.5 ${
+              playerMode === 'standard' ? 'ice-card app-text font-semibold shadow-sm' : 'app-text-2'
+            }`}
+          >
+            <IconMic className="w-3.5 h-3.5" />
+            <span>标准磨耳朵</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (playerMode !== 'asmr') {
+                stopPlayback();
+                setPlayerMode('asmr');
+              }
+            }}
+            className={`py-2 rounded-xl transition flex items-center justify-center gap-1.5 ${
+              playerMode === 'asmr' ? 'ice-card app-plum font-semibold shadow-sm' : 'app-text-2'
+            }`}
+          >
+            <IconSparkle className="w-3.5 h-3.5" />
+            <span>剧情 ASMR</span>
+          </button>
+        </div>
+
+        {/* ================= ASMR STORY MODE ================= */}
+        {playerMode === 'asmr' ? (
+          <AsmrView
+            activeSubject={activeSubject}
+            activeSubcategory={activeSubcategory}
+            deck={deck}
+            cards={cards}
+            allCards={allCards}
+            allDecks={allDecks}
+            aiConfig={aiConfig}
+            ttsConfig={ttsConfig}
+            personas={asmrPersonas}
+            activePersonaId={activeAsmrPersonaId}
+            stories={asmrStories}
+            settings={asmrSettings}
+            onUpdateSettings={onUpdateAsmrSettings}
+            onSelectPersona={onSelectAsmrPersona}
+            onSavePersona={onSaveAsmrPersona}
+            onDeletePersona={onDeleteAsmrPersona}
+            onSaveStory={onSaveAsmrStory}
+            onUpdateStory={onUpdateAsmrStory}
+            onDeleteStory={onDeleteAsmrStory}
+            onOpenAiConfig={onOpenAiConfig}
+            onOpenTtsConfig={onOpenTtsConfig}
+            onGoImport={onGoImport}
+          />
+        ) : !currentCard ? (
           <div className="space-y-3 pt-2">
             <div className="rounded-3xl p-6 ice-card text-center space-y-4">
               <div className="w-12 h-12 mx-auto rounded-2xl app-ice-soft flex items-center justify-center">
@@ -415,8 +527,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         )}
       </div>
 
-      {/* Transport Controls (Only when cards exist) */}
-      {currentCard && (
+      {/* Transport Controls (Only in Standard mode when cards exist) */}
+      {playerMode === 'standard' && currentCard && (
         <div className="pt-4 pb-2 flex items-center justify-center gap-6">
           <button
             type="button"

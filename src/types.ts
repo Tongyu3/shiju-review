@@ -115,6 +115,47 @@ export interface AiExtractConfig {
   model: string;
 }
 
+export type TeaseLevel = 'subtle' | 'playful' | 'immersive';
+
+export interface AsmrPersona {
+  id: string;
+  name: string;
+  userNickname: string;
+  personality: string;
+  teaseLevel: TeaseLevel;
+  isCustom?: boolean;
+}
+
+export interface AsmrSegment {
+  id: string;
+  act: 'intro' | 'tease' | 'recap';
+  cue: string;
+  spokenText: string;
+  pauseAfterSec: number;
+  highlightedPoint?: string;
+}
+
+export interface AsmrStory {
+  id: string;
+  deckId: string;
+  deckTitle: string;
+  title: string;
+  personaId: string;
+  personaName: string;
+  cardIds: string[];
+  segments: AsmrSegment[];
+  createdAt: number;
+}
+
+export interface AsmrSettings {
+  mixScope: 'deck' | 'subcategory' | 'subject';
+  shuffleCount: number;
+  preferUnmastered: boolean;
+  avoidRecentRepeat: boolean;
+  autoFreshScene: boolean;
+  customScenePrompt: string;
+}
+
 export interface StudyStats {
   streakDays: number;
   lastStudyDate: string;
@@ -136,5 +177,9 @@ export interface AppState {
   aiExtract: AiExtractConfig;
   ebbinghausIntervals: number[]; // Default review day checkpoints e.g. [1, 2, 4, 7, 15, 30]
   ebbinghausByScope?: Record<string, number[]>; // Independent custom curves per subject / subcategory / deck task
+  asmrPersonas?: AsmrPersona[];
+  activeAsmrPersonaId?: string;
+  asmrStories?: AsmrStory[];
+  asmrSettings?: AsmrSettings;
   stats: StudyStats;
 }

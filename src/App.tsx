@@ -3,6 +3,9 @@ import { INITIAL_APP_STATE } from './data/seedData';
 import type {
   AnalyzingTask,
   AppState,
+  AsmrPersona,
+  AsmrSettings,
+  AsmrStory,
   ImportedDocument,
   StudyCard,
   StudyDeck,
@@ -47,6 +50,17 @@ function loadInitialState(): AppState {
           ? parsed.ebbinghausIntervals
           : INITIAL_APP_STATE.ebbinghausIntervals,
       ebbinghausByScope: parsed.ebbinghausByScope || {},
+      asmrPersonas:
+        Array.isArray(parsed.asmrPersonas) && parsed.asmrPersonas.length > 0
+          ? parsed.asmrPersonas
+          : INITIAL_APP_STATE.asmrPersonas,
+      activeAsmrPersonaId:
+        parsed.activeAsmrPersonaId || INITIAL_APP_STATE.activeAsmrPersonaId,
+      asmrStories: Array.isArray(parsed.asmrStories) ? parsed.asmrStories : [],
+      asmrSettings: {
+        ...INITIAL_APP_STATE.asmrSettings!,
+        ...(parsed.asmrSettings || {}),
+      },
       stats: { ...INITIAL_APP_STATE.stats, ...(parsed.stats || {}) },
     };
   } catch {
@@ -960,12 +974,83 @@ export const App: React.FC = () => {
 
         {activeTab === 'player' && (
           <PlayerView
+            activeSubject={activeSubject}
+            activeSubcategory={state.activeSubcategory}
             deck={activeDeck}
             cards={playerCards}
+            allCards={state.cards}
+            allDecks={state.decks}
             initialCardId={playerStartCardId}
             autoPlayNonce={playerAutoPlayNonce}
             ttsConfig={state.tts}
+            aiConfig={state.aiExtract}
+            asmrPersonas={state.asmrPersonas || INITIAL_APP_STATE.asmrPersonas || []}
+            activeAsmrPersonaId={
+              state.activeAsmrPersonaId || INITIAL_APP_STATE.activeAsmrPersonaId || 'persona_senior_f'
+            }
+            asmrStories={state.asmrStories || []}
+            asmrSettings={state.asmrSettings || INITIAL_APP_STATE.asmrSettings!}
+            onUpdateAsmrSettings={(next: AsmrSettings) =>
+              setState((prev) => ({ ...prev, asmrSettings: next }))
+            }
+            onSelectAsmrPersona={(personaId) =>
+              setState((prev) => ({ ...prev, activeAsmrPersonaId: personaId }))
+            }
+            onSaveAsmrPersona={(persona: AsmrPersona) =>
+              setState((prev) => {
+                const list = prev.asmrPersonas || INITIAL_APP_STATE.asmrPersonas || [];
+                const exists = list.some((p) => p.id === persona.id);
+                const nextList = exists
+                  ? list.map((p) => (p.id === persona.id ? persona : p))
+                  : [...list, persona];
+                return {
+                  ...prev,
+                  asmrPersonas: nextList,
+                  activeAsmrPersonaId: persona.id,
+                };
+              })
+            }
+            onDeleteAsmrPersona={(personaId) =>
+              setState((prev) => {
+                const list = prev.asmrPersonas || INITIAL_APP_STATE.asmrPersonas || [];
+                if (list.length <= 1) return prev;
+                const nextList = list.filter((p) => p.id !== personaId);
+                return {
+                  ...prev,
+                  asmrPersonas: nextList,
+                  activeAsmrPersonaId:
+                    prev.activeAsmrPersonaId === personaId
+                      ? nextList[0]?.id || ''
+                      : prev.activeAsmrPersonaId,
+                };
+              })
+            }
+            onSaveAsmrStory={(story: AsmrStory) =>
+              setState((prev) => ({
+                ...prev,
+                asmrStories: [story, ...(prev.asmrStories || [])],
+              }))
+            }
+            onUpdateAsmrStory={(story: AsmrStory) =>
+              setState((prev) => ({
+                ...prev,
+                asmrStories: (prev.asmrStories || []).map((s) =>
+                  s.id === story.id ? story : s
+                ),
+              }))
+            }
+            onDeleteAsmrStory={(storyId) =>
+              setState((prev) => ({
+                ...prev,
+                asmrStories: (prev.asmrStories || []).filter((s) => s.id !== storyId),
+              }))
+            }
             onUpdateTtsConfig={(tts) => setState((prev) => ({ ...prev, tts }))}
+            onOpenAiConfig={() => {
+              setAiTestStatus(null);
+              setModelDetectMsg(null);
+              setSheet('ai-config');
+            }}
             onOpenTtsConfig={() => setSheet('tts-config')}
             onGoImport={() => setActiveTab('import')}
           />

@@ -52,7 +52,12 @@ Upload lecture slides or study guides in **PDF, Word (`.docx`), PowerPoint (`.pp
 - **Generate Once, Replay Forever Locally**: Synthesized audio clips are cached in device `IndexedDB` keyed by `(sentence + voice + tone)`, making continuous loops and future reviews completely free of repeat API calls.
 - **Native Android Dual Audio Engine**: Bridges Android's native `MediaPlayer` (bypassing WebView autoplay restrictions) and Android's native `TextToSpeech` for reliable offline playback, alongside continuous deck loop, single-sentence loop, silent recall pause countdowns, and variable speed.
 
-### 5. Interactive, Editable Per-Scope Ebbinghaus Forgetting Curve
+### 5. Story ASMR Study Mode (Custom Personas + 3-Act Scripts + Offline Ambience)
+- Toggle seamlessly to **Story ASMR** inside the Player tab with built-in & fully customizable personas (character name, nickname, personality/vibe, and intensity slider `Subtle / Playful / Immersive`).
+- Pick 1–6 flashcards and let your configured LLM craft a **3-Act Whisper Script** (`Act 1: Atmosphere Hook → Act 2: Fragmented Teasing & Recall Pauses → Act 3: Cohesive Full Recap`), editable line-by-line and saved locally for zero-cost replay.
+- Streams through your selected BreezeBlue / external TTS voice with IndexedDB audio caching plus a 100% offline procedural Web Audio ambient mixer (**Late-Night Rain / Library Page Turns / Cozy Fireplace**).
+
+### 6. Interactive, Editable Per-Scope Ebbinghaus Forgetting Curve
 - Independently tracks retention curves, first-study timestamps, and review history per **Subject**, **Subcategory**, or **Individual Deck**.
 - Interactive SVG coordinate chart with tappable review checkpoints and fully customizable review intervals (default `1 / 2 / 4 / 7 / 15 / 30` days).
 
