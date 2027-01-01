@@ -6,7 +6,7 @@ import {
   listCachedEntries,
   type CachedAudioEntry,
 } from '../services/audioCache';
-import { IconDoc, IconExport, IconTrash, IconUpload } from './Icons';
+import { IconDoc, IconEdit, IconExport, IconTrash, IconUpload } from './Icons';
 
 type ManageTab = 'decks' | 'docs' | 'categories' | 'audio';
 
@@ -24,6 +24,7 @@ interface ManageCenterModalProps {
   onOpenTtsPlayer: () => void;
   onSelectVoice: (voiceId: string) => void;
   onDeleteVoice: (voiceId: string) => void;
+  onRenameDeck: (deckId: string, nextTitle: string) => void;
   onDeleteDeck: (deckId: string) => void;
   onDeleteDocument: (docId: string) => void;
   onDeleteSubcategory: (subjectId: string, subcat: string) => void;
@@ -47,6 +48,7 @@ export const ManageCenterModal: React.FC<ManageCenterModalProps> = ({
   onOpenTtsPlayer,
   onSelectVoice,
   onDeleteVoice,
+  onRenameDeck,
   onDeleteDeck,
   onDeleteDocument,
   onDeleteSubcategory,
@@ -60,6 +62,8 @@ export const ManageCenterModal: React.FC<ManageCenterModalProps> = ({
   const [audioEntries, setAudioEntries] = useState<Omit<CachedAudioEntry, 'blob'>[]>([]);
   const [includeKeysInBackup, setIncludeKeysInBackup] = useState(false);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [renamingDeckId, setRenamingDeckId] = useState<string | null>(null);
+  const [renameDeckVal, setRenameDeckVal] = useState('');
   const backupInputRef = useRef<HTMLInputElement>(null);
 
   const loadAudioEntries = async () => {
@@ -192,24 +196,65 @@ export const ManageCenterModal: React.FC<ManageCenterModalProps> = ({
                   return (
                     <div
                       key={deck.id}
-                      className="p-3 rounded-2xl ice-surface-2 flex items-center justify-between gap-2"
+                      className="p-3 rounded-2xl ice-surface-2 space-y-2"
                     >
-                      <div className="min-w-0">
-                        <div className="font-semibold truncate">{deck.title}</div>
-                        <div className="text-[11px] app-text-3 mt-0.5">
-                          {subjectName(deck.subjectId)} · {deck.subcategory} · {count} 张句卡
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold truncate">{deck.title}</div>
+                          <div className="text-[11px] app-text-3 mt-0.5">
+                            {subjectName(deck.subjectId)} · {deck.subcategory} · {count} 张句卡
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (renamingDeckId === deck.id) {
+                                setRenamingDeckId(null);
+                              } else {
+                                setRenamingDeckId(deck.id);
+                                setRenameDeckVal(deck.title);
+                              }
+                            }}
+                            title="重命名卡组"
+                            className="p-1.5 rounded-xl ice-card app-text-2"
+                          >
+                            <IconEdit className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => requestDelete(key, () => onDeleteDeck(deck.id))}
+                            className={`px-2.5 py-1.5 rounded-xl font-medium shrink-0 inline-flex items-center gap-1 transition ${
+                              confirming ? 'bg-red-500 text-white' : 'ice-card app-amber'
+                            }`}
+                          >
+                            <IconTrash className="w-3.5 h-3.5" />
+                            <span>{confirming ? '确认删除' : '删除'}</span>
+                          </button>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => requestDelete(key, () => onDeleteDeck(deck.id))}
-                        className={`px-2.5 py-1.5 rounded-xl font-medium shrink-0 inline-flex items-center gap-1 transition ${
-                          confirming ? 'bg-red-500 text-white' : 'ice-card app-amber'
-                        }`}
-                      >
-                        <IconTrash className="w-3.5 h-3.5" />
-                        <span>{confirming ? '确认删除' : '删除'}</span>
-                      </button>
+                      {renamingDeckId === deck.id && (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={renameDeckVal}
+                            onChange={(e) => setRenameDeckVal(e.target.value)}
+                            className="flex-1 px-2.5 py-1.5 rounded-xl ice-card focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (renameDeckVal.trim()) {
+                                onRenameDeck(deck.id, renameDeckVal.trim());
+                              }
+                              setRenamingDeckId(null);
+                            }}
+                            className="px-3 py-1.5 rounded-xl app-ink-bg font-semibold shrink-0"
+                          >
+                            保存
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })

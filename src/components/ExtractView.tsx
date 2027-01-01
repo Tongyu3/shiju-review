@@ -130,6 +130,27 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   const longPressTriggeredRef = useRef(false);
   const pressStartPosRef = useRef<{ x: number; y: number } | null>(null);
 
+  const extractBackRef = useRef({ editingSent, showAllChapters, showPasteModal });
+  extractBackRef.current = { editingSent, showAllChapters, showPasteModal };
+
+  React.useEffect(() => {
+    const onBack = (e: Event) => {
+      const cur = extractBackRef.current;
+      if (cur.editingSent) {
+        setEditingSent(null);
+        e.preventDefault();
+      } else if (cur.showAllChapters) {
+        setShowAllChapters(false);
+        e.preventDefault();
+      } else if (cur.showPasteModal) {
+        setShowPasteModal(false);
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('shiju-back-child', onBack);
+    return () => window.removeEventListener('shiju-back-child', onBack);
+  }, []);
+
   const openSentenceEditor = (docId: string, chapterId: string, sentence: ExtractedSentence) => {
     setEditingSent({ docId, chapterId, sentence });
     setEditSentText(sentence.text);

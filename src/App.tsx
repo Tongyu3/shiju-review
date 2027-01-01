@@ -163,6 +163,62 @@ export const App: React.FC = () => {
   const [bgMedia, setBgMedia] = useState<MediaSessionMeta | null>(null);
   useEffect(() => subscribeMediaState(setBgMedia), []);
 
+  // Double-back exit hint on Android Home screen
+  const [exitToast, setExitToast] = useState(false);
+  const lastBackPressRef = useRef(0);
+  const exitToastTimerRef = useRef<number | null>(null);
+  const backStateRef = useRef({ sheet, activeTab, isPlaying: Boolean(bgMedia?.isPlaying) });
+  backStateRef.current = { sheet, activeTab, isPlaying: Boolean(bgMedia?.isPlaying) };
+
+  // Handle Android system back gesture / hardware back button cleanly across modals, child sheets & tabs
+  useEffect(() => {
+    const onSystemBack = () => {
+      const cur = backStateRef.current;
+      // 1. Close any open global sheet first
+      if (cur.sheet !== null) {
+        setSheet(null);
+        return;
+      }
+      // 2. Ask child screens (Studio Focus Mode / Split Sheet / Extract / ASMR modals) if they want to consume Back
+      const childEv = new CustomEvent('shiju-back-child', { cancelable: true });
+      const notCancelled = window.dispatchEvent(childEv);
+      if (!notCancelled) return;
+
+      // 3. Navigate back to Bookshelf Home if on another tab
+      if (cur.activeTab !== 'home') {
+        setActiveTab('home');
+        return;
+      }
+
+      // 4. Already on Home with no modals: minimize to background if audio is playing, else double-back to exit
+      const nativeBridge = (window as unknown as {
+        ShijuNative?: { moveAppToBackground?: () => void; finishApp?: () => void };
+      }).ShijuNative;
+
+      if (cur.isPlaying && nativeBridge?.moveAppToBackground) {
+        nativeBridge.moveAppToBackground();
+        return;
+      }
+
+      const now = Date.now();
+      if (now - lastBackPressRef.current < 2000) {
+        setExitToast(false);
+        if (nativeBridge?.finishApp) nativeBridge.finishApp();
+        else nativeBridge?.moveAppToBackground?.();
+      } else {
+        lastBackPressRef.current = now;
+        setExitToast(true);
+        if (exitToastTimerRef.current) window.clearTimeout(exitToastTimerRef.current);
+        exitToastTimerRef.current = window.setTimeout(() => setExitToast(false), 2000);
+      }
+    };
+    window.addEventListener('shiju-back', onSystemBack);
+    return () => {
+      window.removeEventListener('shiju-back', onSystemBack);
+      if (exitToastTimerRef.current) window.clearTimeout(exitToastTimerRef.current);
+    };
+  }, []);
+
   const pushCardUndo = (label: string, snapshotCards: StudyCard[]) => {
     if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
     setUndoToast({ label, cards: snapshotCards });
@@ -259,8 +315,12 @@ export const App: React.FC = () => {
     }
   }, [state]);
 
-  // Sync Android native status bar icon contrast & query exact native safe-area insets on mount
+  // Sync Android native status bar icon contrast, PWA <meta name="theme-color">, & native safe-area insets
   useEffect(() => {
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', state.theme === 'dark' ? '#0D1013' : '#F4F2ED');
+    }
     const nativeBridge = (window as unknown as {
       ShijuNative?: { setDarkMode?: (d: boolean) => void; getSafeAreaDp?: () => string };
     }).ShijuNative;
@@ -856,6 +916,85 @@ export const App: React.FC = () => {
     setState((prev) => ({ ...prev, cards: [...prev.cards, newCard] }));
   };
 
+  const handleBatchRateCards = (cardIds: string[], rating: ReviewRating) => {
+    if (cardIds.length === 0) return;
+    const idSet = new Set(cardIds);
+    const nowTs = Date.now();
+    setState((prev) => {
+      const nextCards = prev.cards.map((c) => {
+        if (!idSet.has(c.id)) return c;
+        const intervals = resolveCardIntervals(
+          c,
+          prev.ebbinghausByScope,
+          prev.ebbinghausIntervals
+        );
+        return applyReviewRating(c, rating, intervals, nowTs);
+      });
+      return {
+        ...prev,
+        cards: nextCards,
+        stats: {
+          ...computeNextStreak(prev.stats, nowTs),
+          totalMastered: nextCards.filter((c) => c.mastered).length,
+        },
+      };
+    });
+  };
+
+  const handleBatchDeleteCards = (cardIds: string[]) => {
+    if (cardIds.length === 0) return;
+    const idSet = new Set(cardIds);
+    setState((prev) => {
+      const count = prev.cards.filter((c) => idSet.has(c.id)).length;
+      if (count === 0) return prev;
+      pushCardUndo(`已批量删除 ${count} 张卡片`, prev.cards);
+      const nextCards = prev.cards.filter((c) => !idSet.has(c.id));
+      return {
+        ...prev,
+        cards: nextCards,
+        stats: {
+          ...prev.stats,
+          totalMastered: nextCards.filter((c) => c.mastered).length,
+        },
+      };
+    });
+  };
+
+  const handleUpdateDeckMeta = (
+    deckId: string,
+    patch: { title: string; subjectId: string; subcategory: string }
+  ) => {
+    const now = Date.now();
+    setState((prev) => {
+      const target = prev.decks.find((d) => d.id === deckId);
+      if (!target) return prev;
+      const nextSubjId = patch.subjectId || target.subjectId;
+      const nextSubcat = patch.subcategory || '默认';
+      const nextTitle = patch.title.trim() || target.title;
+      return {
+        ...prev,
+        activeSubjectId: prev.activeDeckId === deckId ? nextSubjId : prev.activeSubjectId,
+        activeSubcategory:
+          prev.activeDeckId === deckId && nextSubjId !== prev.activeSubjectId
+            ? '全部'
+            : prev.activeSubcategory,
+        subjects: prev.subjects.map((s) =>
+          s.id === nextSubjId && nextSubcat !== '全部' && !s.subcategories.includes(nextSubcat)
+            ? { ...s, subcategories: [...s.subcategories, nextSubcat] }
+            : s
+        ),
+        decks: prev.decks.map((d) =>
+          d.id === deckId
+            ? { ...d, title: nextTitle, subjectId: nextSubjId, subcategory: nextSubcat, updatedAt: now }
+            : d
+        ),
+        cards: prev.cards.map((c) =>
+          c.deckId === deckId ? { ...c, subjectId: nextSubjId, subcategory: nextSubcat } : c
+        ),
+      };
+    });
+  };
+
   const handleDeleteCard = (cardId: string) => {
     setState((prev) => {
       if (!prev.cards.some((c) => c.id === cardId)) return prev;
@@ -1352,6 +1491,7 @@ export const App: React.FC = () => {
           }
         >
           <StudioView
+            subjects={state.subjects}
             activeSubject={activeSubject}
             deck={activeDeck}
             cards={activeDeckCards}
@@ -1366,8 +1506,11 @@ export const App: React.FC = () => {
             }
             deckPrefs={activeDeck ? state.studioPrefsByDeck?.[activeDeck.id] : undefined}
             onUpdateDeckPrefs={handleUpdateDeckPrefs}
+            onUpdateDeckMeta={handleUpdateDeckMeta}
             onUpdateCard={handleUpdateCard}
             onRateCard={handleRateCard}
+            onBatchRateCards={handleBatchRateCards}
+            onBatchDeleteCards={handleBatchDeleteCards}
             onRecordPractice={handleRecordPractice}
             onBatchUpdateCloze={handleBatchUpdateCloze}
             onOpenAiConfig={() => {
@@ -1525,6 +1668,16 @@ export const App: React.FC = () => {
                 <IconNext className="w-3.5 h-3.5" />
               </button>
             </div>
+          </div>
+        )}
+
+        {/* Double-Back Android Exit Toast */}
+        {exitToast && (
+          <div
+            className="absolute left-1/2 -translate-x-1/2 z-[56] px-4 py-2 rounded-full app-ink-bg text-xs font-medium shadow-lg whitespace-nowrap pointer-events-none"
+            style={{ bottom: 'calc(var(--safe-bottom, 0px) + 92px)' }}
+          >
+            再按一次返回退出拾句
           </div>
         )}
 
@@ -2106,6 +2259,15 @@ export const App: React.FC = () => {
                   };
                 })
               }
+              onRenameDeck={(deckId, nextTitle) => {
+                const target = state.decks.find((d) => d.id === deckId);
+                if (!target) return;
+                handleUpdateDeckMeta(deckId, {
+                  title: nextTitle,
+                  subjectId: target.subjectId,
+                  subcategory: target.subcategory,
+                });
+              }}
               onDeleteDeck={handleDeleteDeck}
               onDeleteDocument={handleDeleteDocument}
               onDeleteSubcategory={handleDeleteSubcategory}

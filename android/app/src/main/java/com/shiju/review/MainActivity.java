@@ -26,6 +26,7 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
@@ -148,6 +149,23 @@ public class MainActivity extends BridgeActivity {
         // Initialize real Android native TextToSpeech (Android WebView speechSynthesis is silent)
         initNativeTts();
 
+        // Intercept Android system back gesture / button so JS closes modals, exits Focus Mode,
+        // navigates back to Home, or minimizes to background while audio plays instead of killing the app!
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (MainActivity.this.bridge != null && MainActivity.this.bridge.getWebView() != null) {
+                    MainActivity.this.bridge.getWebView().post(() ->
+                        MainActivity.this.bridge
+                            .getWebView()
+                            .evaluateJavascript("window.dispatchEvent(new CustomEvent('shiju-back'));", null)
+                    );
+                } else {
+                    finish();
+                }
+            }
+        });
+
         View rootView = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(rootView, (v, windowInsets) -> {
             Insets sysBars = windowInsets.getInsets(
@@ -183,6 +201,16 @@ public class MainActivity extends BridgeActivity {
                 @JavascriptInterface
                 public void setDarkMode(boolean isDark) {
                     runOnUiThread(() -> updateSystemBarAppearance(isDark));
+                }
+
+                @JavascriptInterface
+                public void moveAppToBackground() {
+                    runOnUiThread(() -> moveTaskToBack(true));
+                }
+
+                @JavascriptInterface
+                public void finishApp() {
+                    runOnUiThread(() -> finish());
                 }
 
                 @JavascriptInterface

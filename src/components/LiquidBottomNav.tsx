@@ -21,6 +21,7 @@ const NAV_ITEMS: Array<{ key: NavTabKey; label: string; Icon: React.FC<{ classNa
  * (elevated translucent glass rim + optical top catch-light, zero muddy smears).
  */
 export const LiquidBottomNav: React.FC<LiquidBottomNavProps> = ({ activeTab, onChange }) => {
+  const navRef = useRef<HTMLElement>(null);
   const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const lensRef = useRef<HTMLDivElement>(null);
   const phys = useRef({
@@ -43,7 +44,7 @@ export const LiquidBottomNav: React.FC<LiquidBottomNavProps> = ({ activeTab, onC
 
   const syncTarget = (instant = false) => {
     const el = btnRefs.current[activeTab];
-    if (!el) return;
+    if (!el || el.offsetWidth === 0) return;
     const p = phys.current;
     p.tx = el.offsetLeft;
     p.tw = el.offsetWidth;
@@ -96,11 +97,20 @@ export const LiquidBottomNav: React.FC<LiquidBottomNavProps> = ({ activeTab, onC
   useEffect(() => {
     const onResize = () => syncTarget(true);
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && navRef.current) {
+      ro = new ResizeObserver(() => syncTarget(true));
+      ro.observe(navRef.current);
+    }
+    return () => {
+      window.removeEventListener('resize', onResize);
+      ro?.disconnect();
+    };
   }, [activeTab]);
 
   return (
     <nav
+      ref={navRef}
       className="absolute inset-x-3.5 p-1.5 rounded-[28px] liquid-dock z-20"
       style={{ bottom: 'calc(var(--safe-bottom, 0px) + 12px)' }}
     >

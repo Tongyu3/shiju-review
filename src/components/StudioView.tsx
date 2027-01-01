@@ -30,6 +30,7 @@ import {
 import {
   IconArrowDown,
   IconArrowUp,
+  IconCheck,
   IconDrag,
   IconEdit,
   IconExport,
@@ -61,6 +62,7 @@ export interface CardSplitPayload {
 }
 
 interface StudioViewProps {
+  subjects: SubjectSpace[];
   activeSubject: SubjectSpace;
   deck: StudyDeck | null;
   cards: StudyCard[];
@@ -69,8 +71,14 @@ interface StudioViewProps {
   ebbinghausIntervals: number[];
   deckPrefs?: StudioDeckPrefs;
   onUpdateDeckPrefs: (deckId: string, prefs: StudioDeckPrefs) => void;
+  onUpdateDeckMeta: (
+    deckId: string,
+    patch: { title: string; subjectId: string; subcategory: string }
+  ) => void;
   onUpdateCard: (card: StudyCard) => void;
   onRateCard: (cardId: string, rating: ReviewRating) => void;
+  onBatchRateCards: (cardIds: string[], rating: ReviewRating) => void;
+  onBatchDeleteCards: (cardIds: string[]) => void;
   onRecordPractice: (cardIds: string[], source: 'cloze' | 'audio') => void;
   onBatchUpdateCloze: (updates: Record<string, string[]>) => void;
   onOpenAiConfig: () => void;
@@ -84,6 +92,7 @@ interface StudioViewProps {
 }
 
 export const StudioView: React.FC<StudioViewProps> = ({
+  subjects,
   activeSubject,
   deck,
   cards,
@@ -92,8 +101,11 @@ export const StudioView: React.FC<StudioViewProps> = ({
   ebbinghausIntervals,
   deckPrefs,
   onUpdateDeckPrefs,
+  onUpdateDeckMeta,
   onUpdateCard,
   onRateCard,
+  onBatchRateCards,
+  onBatchDeleteCards,
   onRecordPractice,
   onBatchUpdateCloze,
   onOpenAiConfig,
@@ -117,6 +129,19 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [showChapterPicker, setShowChapterPicker] = useState(false);
+
+  // Batch multi-select mode for rapid cleanup / batch mastery
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([]);
+
+  // Deck rename & re-categorize sheet
+  const [showDeckEdit, setShowDeckEdit] = useState(false);
+  const [deckEditTitle, setDeckEditTitle] = useState('');
+  const [deckEditSubjId, setDeckEditSubjId] = useState('');
+  const [deckEditSubcat, setDeckEditSubcat] = useState('');
+
+  // Touch swipe tracker for Focus Flashcard Mode
+  const focusSwipeRef = useRef<{ x: number; y: number } | null>(null);
 
   // Full-screen Focused Flashcard Recitation Mode (locked queue snapshot so rating 'mastered' NEVER skips cards!)
   const [focusModeOpen, setFocusModeOpen] = useState(false);
@@ -256,6 +281,65 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [splitAiLoading, setSplitAiLoading] = useState(false);
   const [splitAiMsg, setSplitAiMsg] = useState<string | null>(null);
   const splitAiReqIdRef = useRef(0);
+
+  const studioBackRef = useRef({
+    focusModeOpen,
+    splittingCard: Boolean(splittingCard),
+    editingCard: Boolean(editingCard),
+    showDeckEdit,
+    showNewModal,
+    showExport,
+    showChapterPicker,
+    batchMode,
+  });
+  studioBackRef.current = {
+    focusModeOpen,
+    splittingCard: Boolean(splittingCard),
+    editingCard: Boolean(editingCard),
+    showDeckEdit,
+    showNewModal,
+    showExport,
+    showChapterPicker,
+    batchMode,
+  };
+
+  useEffect(() => {
+    const onBack = (e: Event) => {
+      const cur = studioBackRef.current;
+      if (cur.focusModeOpen) {
+        setFocusSummary(null);
+        setFocusModeOpen(false);
+        e.preventDefault();
+      } else if (cur.splittingCard) {
+        splitAiReqIdRef.current += 1;
+        setSplittingCard(null);
+        setSplitAiLoading(false);
+        setSplitAiMsg(null);
+        e.preventDefault();
+      } else if (cur.editingCard) {
+        setEditingCard(null);
+        e.preventDefault();
+      } else if (cur.showDeckEdit) {
+        setShowDeckEdit(false);
+        e.preventDefault();
+      } else if (cur.showNewModal) {
+        setShowNewModal(false);
+        e.preventDefault();
+      } else if (cur.showExport) {
+        setShowExport(false);
+        e.preventDefault();
+      } else if (cur.showChapterPicker) {
+        setShowChapterPicker(false);
+        e.preventDefault();
+      } else if (cur.batchMode) {
+        setBatchMode(false);
+        setBatchSelectedIds([]);
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('shiju-back-child', onBack);
+    return () => window.removeEventListener('shiju-back-child', onBack);
+  }, []);
 
   const clearRevealedForCard = (cardId: string) => {
     setRevealedKeys((prev) => {
@@ -658,7 +742,22 @@ export const StudioView: React.FC<StudioViewProps> = ({
       {/* Header */}
       <div className="flex items-center justify-between pt-2 gap-2">
         <div className="min-w-0">
-          <h2 className="text-base font-semibold truncate">{deck.title}</h2>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h2 className="text-base font-semibold truncate">{deck.title}</h2>
+            <button
+              type="button"
+              onClick={() => {
+                setDeckEditTitle(deck.title);
+                setDeckEditSubjId(deck.subjectId);
+                setDeckEditSubcat(deck.subcategory || '默认');
+                setShowDeckEdit(true);
+              }}
+              title="重命名卡组或调整分类"
+              className="p-1 rounded-lg ice-surface-2 app-text-3 hover:opacity-90 shrink-0"
+            >
+              <IconEdit className="w-3.5 h-3.5" />
+            </button>
+          </div>
           <p className="text-xs app-text-2">
             {activeSubject.name} · {deck.subcategory} · 共 {sortedCards.length} 卡
           </p>
@@ -770,7 +869,69 @@ export const StudioView: React.FC<StudioViewProps> = ({
           <IconPlus className="w-3 h-3" />
           <span>子分类</span>
         </button>
+        {filteredCards.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setBatchMode((v) => !v);
+              setBatchSelectedIds([]);
+            }}
+            className={`px-2.5 py-1 rounded-full font-medium transition ${
+              batchMode ? 'app-amber-soft font-semibold' : 'ice-card app-text-2'
+            }`}
+          >
+            {batchMode ? '退出多选' : '多选'}
+          </button>
+        )}
       </div>
+
+      {/* Batch Action Bar */}
+      {batchMode && (
+        <div className="px-3 py-2 rounded-2xl app-amber-soft flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (batchSelectedIds.length === filteredCards.length) {
+                  setBatchSelectedIds([]);
+                } else {
+                  setBatchSelectedIds(filteredCards.map((c) => c.id));
+                }
+              }}
+              className="px-2 py-1 rounded-lg ice-card font-medium"
+            >
+              {batchSelectedIds.length === filteredCards.length ? '取消全选' : '全选'}
+            </button>
+            <span className="font-semibold">已选 {batchSelectedIds.length} 张</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={batchSelectedIds.length === 0}
+              onClick={() => {
+                onBatchRateCards(batchSelectedIds, 'mastered');
+                setBatchSelectedIds([]);
+                setBatchMode(false);
+              }}
+              className="px-2.5 py-1 rounded-lg app-ice-soft font-semibold disabled:opacity-45"
+            >
+              全部记牢
+            </button>
+            <button
+              type="button"
+              disabled={batchSelectedIds.length === 0}
+              onClick={() => {
+                onBatchDeleteCards(batchSelectedIds);
+                setBatchSelectedIds([]);
+                setBatchMode(false);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-red-500 text-white font-semibold disabled:opacity-45"
+            >
+              批量删除
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Cloze Difficulty Selector (全显 / 低 / 中 / 高) + AI Smart Keyword Highlight + Continuous Read */}
       <div className="space-y-1.5">
@@ -867,23 +1028,46 @@ export const StudioView: React.FC<StudioViewProps> = ({
       <div className="space-y-2.5">
         {filteredCards.map((card, idx) => {
           const nextCard = filteredCards[idx + 1];
+          const isBatchSelected = batchMode && batchSelectedIds.includes(card.id);
           return (
             <React.Fragment key={card.id}>
               <div
-                onPointerDown={(e) => startStudioLongPress(e, card)}
+                onPointerDown={(e) => {
+                  if (!batchMode) startStudioLongPress(e, card);
+                }}
                 onPointerMove={moveStudioLongPress}
                 onPointerUp={cancelStudioLongPress}
                 onPointerCancel={cancelStudioLongPress}
                 onPointerLeave={cancelStudioLongPress}
+                onClick={() => {
+                  if (!batchMode) return;
+                  setBatchSelectedIds((prev) =>
+                    prev.includes(card.id)
+                      ? prev.filter((id) => id !== card.id)
+                      : [...prev, card.id]
+                  );
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
-                  openEditor(card);
+                  if (!batchMode) openEditor(card);
                 }}
-                className="ice-card stage-card rounded-2xl p-3.5 space-y-2.5 select-none"
+                className={`ice-card stage-card rounded-2xl p-3.5 space-y-2.5 select-none transition ${
+                  batchMode ? 'cursor-pointer' : ''
+                } ${isBatchSelected ? 'ring-2 ring-current app-ice-soft' : ''}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <IconDrag className="w-3.5 h-3.5 app-text-3 shrink-0" />
+                    {batchMode ? (
+                      <span
+                        className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 ${
+                          isBatchSelected ? 'app-ink-bg' : 'border app-hairline text-transparent'
+                        }`}
+                      >
+                        <IconCheck className="w-2.5 h-2.5" />
+                      </span>
+                    ) : (
+                      <IconDrag className="w-3.5 h-3.5 app-text-3 shrink-0" />
+                    )}
                     <span className="text-xs font-semibold app-ice shrink-0">
                       #{String(idx + 1).padStart(2, '0')}
                     </span>
@@ -1443,7 +1627,29 @@ export const StudioView: React.FC<StudioViewProps> = ({
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto no-scrollbar px-5 py-6 flex flex-col justify-center">
+            <div
+              className="flex-1 overflow-y-auto no-scrollbar px-5 py-6 flex flex-col justify-center"
+              onTouchStart={(e) => {
+                const t = e.touches[0];
+                if (t) focusSwipeRef.current = { x: t.clientX, y: t.clientY };
+              }}
+              onTouchEnd={(e) => {
+                const start = focusSwipeRef.current;
+                focusSwipeRef.current = null;
+                const t = e.changedTouches[0];
+                if (!start || !t) return;
+                const dx = t.clientX - start.x;
+                const dy = t.clientY - start.y;
+                if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+                  setFocusShowAll(false);
+                  if (dx < 0) {
+                    setFocusIndex((safeIdx + 1) % focusCards.length);
+                  } else {
+                    setFocusIndex((safeIdx - 1 + focusCards.length) % focusCards.length);
+                  }
+                }
+              }}
+            >
               <div className="ice-card rounded-3xl p-6 space-y-5 shadow-md">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="px-2.5 py-0.5 rounded-full app-ink-soft truncate">
@@ -1519,6 +1725,9 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     <span>下一卡</span>
                     <IconNext className="w-3.5 h-3.5" />
                   </button>
+                </div>
+                <div className="text-center text-[10px] app-text-3">
+                  支持左右滑动切换卡片 · 点击挖空核对自动记入遗忘曲线
                 </div>
               </div>
             </div>
@@ -1973,6 +2182,110 @@ export const StudioView: React.FC<StudioViewProps> = ({
           </div>
         );
       })()}
+
+      {/* Deck Rename & Re-Categorize Sheet */}
+      {showDeckEdit && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/45 flex items-end justify-center"
+          onClick={() => setShowDeckEdit(false)}
+        >
+          <div
+            className="w-full max-w-[430px] rounded-t-3xl sheet-surface p-5 space-y-3.5 text-xs"
+            style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 22px)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">重命名卡组 & 调整分类</h3>
+              <button
+                type="button"
+                onClick={() => setShowDeckEdit(false)}
+                className="app-text-2"
+              >
+                取消
+              </button>
+            </div>
+            <div className="space-y-1">
+              <label className="block app-text-2">卡组名称</label>
+              <input
+                type="text"
+                value={deckEditTitle}
+                onChange={(e) => setDeckEditTitle(e.target.value)}
+                placeholder="输入清晰的卡组标题..."
+                className="w-full px-3 py-2 rounded-xl ice-surface-2 border app-hairline focus:outline-none"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="block app-text-2">所属学科</label>
+              <div className="flex flex-wrap gap-1.5">
+                {subjects.map((s) => {
+                  const active = s.id === deckEditSubjId;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => {
+                        setDeckEditSubjId(s.id);
+                        const subs = s.subcategories.filter((sc) => sc !== '全部');
+                        if (!subs.includes(deckEditSubcat)) {
+                          setDeckEditSubcat(subs[0] || '默认');
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-xl font-medium transition ${
+                        active ? 'app-ink-bg' : 'ice-surface-2 app-text-2'
+                      }`}
+                    >
+                      {s.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label className="block app-text-2">所属子分类</label>
+              <div className="flex flex-wrap gap-1.5">
+                {((subjects.find((s) => s.id === deckEditSubjId)?.subcategories || ['默认'])
+                  .filter((sc) => sc !== '全部')
+                  .concat(
+                    (subjects.find((s) => s.id === deckEditSubjId)?.subcategories || []).some(
+                      (sc) => sc !== '全部'
+                    )
+                      ? []
+                      : ['默认']
+                  )).map((sc) => {
+                  const active = sc === deckEditSubcat;
+                  return (
+                    <button
+                      key={sc}
+                      type="button"
+                      onClick={() => setDeckEditSubcat(sc)}
+                      className={`px-2.5 py-1 rounded-xl font-medium transition ${
+                        active ? 'app-ice-soft font-semibold' : 'ice-surface-2 app-text-2'
+                      }`}
+                    >
+                      {sc}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (!deckEditTitle.trim()) return;
+                onUpdateDeckMeta(deck.id, {
+                  title: deckEditTitle.trim(),
+                  subjectId: deckEditSubjId || deck.subjectId,
+                  subcategory: deckEditSubcat || '默认',
+                });
+                setShowDeckEdit(false);
+              }}
+              className="w-full py-2.5 rounded-xl app-ink-bg font-semibold"
+            >
+              保存卡组修改
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Auto-Typeset Export Sheet */}
       {showExport && (

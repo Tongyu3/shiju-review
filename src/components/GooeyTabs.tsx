@@ -23,6 +23,7 @@ export const GooeyTabs: React.FC<GooeyTabsProps> = ({
   onChange,
   className = '',
 }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const pillRef = useRef<HTMLDivElement>(null);
   const phys = useRef({
@@ -47,7 +48,8 @@ export const GooeyTabs: React.FC<GooeyTabsProps> = ({
 
   const syncTarget = (instant = false) => {
     const el = tabRefs.current[activeId];
-    if (!el) return;
+    // Skip measurement while hidden inside a Keep-Alive display:none tab so initialized stays accurate!
+    if (!el || el.offsetWidth === 0) return;
     const p = phys.current;
     p.tx = el.offsetLeft;
     p.tw = el.offsetWidth;
@@ -111,11 +113,21 @@ export const GooeyTabs: React.FC<GooeyTabsProps> = ({
   useEffect(() => {
     const onResize = () => syncTarget(true);
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && containerRef.current) {
+      ro = new ResizeObserver(() => {
+        syncTarget(true);
+      });
+      ro.observe(containerRef.current);
+    }
+    return () => {
+      window.removeEventListener('resize', onResize);
+      ro?.disconnect();
+    };
   }, [activeId, items]);
 
   return (
-    <div className={`cat-trough ${className}`}>
+    <div ref={containerRef} className={`cat-trough ${className}`}>
       <div ref={pillRef} className="cat-ceramic-pill" aria-hidden="true" />
       <div className="relative z-10 flex items-center w-full">
         {items.map((item) => {

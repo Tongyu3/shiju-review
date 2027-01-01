@@ -216,6 +216,30 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
   const pauseTimerRef = useRef<number | null>(null);
   const lastStoryIdRef = useRef<string>('');
 
+  const asmrBackRef = useRef({ editingSeg, editingPersona, showCardPicker, showAsmrSettings });
+  asmrBackRef.current = { editingSeg, editingPersona, showCardPicker, showAsmrSettings };
+
+  useEffect(() => {
+    const onBack = (e: Event) => {
+      const cur = asmrBackRef.current;
+      if (cur.editingSeg) {
+        setEditingSeg(null);
+        e.preventDefault();
+      } else if (cur.editingPersona) {
+        setEditingPersona(null);
+        e.preventDefault();
+      } else if (cur.showCardPicker) {
+        setShowCardPicker(false);
+        e.preventDefault();
+      } else if (cur.showAsmrSettings) {
+        setShowAsmrSettings(false);
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('shiju-back-child', onBack);
+    return () => window.removeEventListener('shiju-back-child', onBack);
+  }, []);
+
   // Keep default selected cards synced to current partition pool (auto-picks fresh mix)
   useEffect(() => {
     if (partitionPool.length === 0) {
