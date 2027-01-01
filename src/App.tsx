@@ -1345,8 +1345,8 @@ export const App: React.FC = () => {
         </defs>
       </svg>
 
-      {/* Mobile App Container (Exact 100dvh on mobile so bottom dock is NEVER clipped by browser bars) */}
-      <div className="relative w-full h-full sm:h-[820px] sm:max-w-[412px] sm:rounded-[38px] sm:border sm:border-white/50 sm:shadow-2xl overflow-hidden app-bg flex flex-col">
+      {/* Mobile App Container (Exact 100dvh on mobile; height-clamped on desktop so bars NEVER clip) */}
+      <div className="relative w-full h-full sm:h-[min(820px,calc(100dvh-2rem))] sm:max-w-[412px] sm:rounded-[38px] sm:border sm:border-white/50 sm:shadow-2xl overflow-hidden app-bg flex flex-col">
         {/* Top Subtle App Bar (Safe-Area Aware so it NEVER overlaps Android 15 / iOS Status Bar) */}
         <div
           className="px-4 pb-1.5 flex items-center justify-between text-xs shrink-0"

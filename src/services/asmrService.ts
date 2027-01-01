@@ -488,14 +488,15 @@ function buildLocalFallbackStory(
       .join(' ');
   };
 
+  const sceneLead = sceneText.split(/[，。]/)[0] || sceneText;
   const rawSegments: AsmrSegment[] = [
     {
       id: `seg_${now}_0`,
       act: 'intro',
-      cue: isBedtime ? '柔和入梦 · 画面起笔' : `场景铺垫 · ${sceneText.slice(0, 12)}`,
+      cue: isBedtime ? '柔和入梦 · 画面起笔' : `场景铺垫 · ${sceneLead.slice(0, 12)}`,
       spokenText: isBedtime
         ? `${nick}，先把书合上吧，灯调暗一点，靠过来舒舒服服躺好。窗外静得很，今晚不急着死记硬背，我把「${scopeLabel}」里的几段思绪揉进今晚的晚风里，连贯轻声讲给你听。`
-        : `${nick}，别一直绷着神经盯屏幕啦……[轻笑] ${sceneText.slice(0, 24)}，这会儿安安静静的，正好把耳机戴紧一点，我顺着今晚这股放松的劲儿，把「${scopeLabel}」里最值得记住的几处脉络串成一段悄悄话聊给你听。`,
+        : `${nick}，别一直绷着神经盯屏幕啦……[轻笑] ${sceneLead}，这会儿安安静静的，正好把耳机戴紧一点，我顺着今晚这股放松的劲儿，把「${scopeLabel}」里最值得记住的几处脉络串成一段悄悄话聊给你听。`,
       pauseAfterSec: 0,
       voiceMood: isBedtime ? 'gentle' : persona.teaseLevel === 'subtle' ? 'vivid_story' : 'whisper',
       speechRate: isBedtime ? 0.87 : 0.91,
@@ -538,7 +539,9 @@ function buildLocalFallbackStory(
     });
   }
 
-  const recapJoined = cards.map((c) => c.text).join('；紧接着顺着想下去，');
+  const recapJoined = cards
+    .map((c) => c.text.trim().replace(/[。！？；;]+$/, ''))
+    .join('；紧接着顺着想下去，');
   rawSegments.push({
     id: `seg_${now}_recap`,
     act: 'recap',

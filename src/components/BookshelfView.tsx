@@ -400,7 +400,10 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between text-xs app-text-2">
-                  <span>{clozeCount} 处挖空 · 已熟记 {masteredCount} 句</span>
+                  <span>
+                    {clozeCount > 0 ? `${clozeCount} 处考点词` : '智能分词挖空'} · 已熟记{' '}
+                    {masteredCount} 句
+                  </span>
                   <span className="app-ink font-medium inline-flex items-center gap-0.5">
                     进入拼卡
                     <IconChevronRight className="w-3.5 h-3.5" />

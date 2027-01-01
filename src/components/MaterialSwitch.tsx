@@ -379,10 +379,16 @@ export const MaterialSwitch: React.FC<MaterialSwitchProps> = ({
       premultipliedAlpha: false,
       preserveDrawingBuffer: true,
     });
-    if (!gl) {
+    if (!gl || gl.isContextLost()) {
       setWebglUnavailable(true);
       return;
     }
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      setWebglUnavailable(true);
+    };
+    canvas.addEventListener('webglcontextlost', onContextLost);
 
     const compile = (type: number, src: string) => {
       const s = gl.createShader(type)!;
@@ -479,13 +485,13 @@ export const MaterialSwitch: React.FC<MaterialSwitchProps> = ({
     renderOnceRef.current = drawFrame;
 
     return () => {
+      canvas.removeEventListener('webglcontextlost', onContextLost);
       try {
         gl.deleteTexture(tex);
         if (buf) gl.deleteBuffer(buf);
         gl.deleteProgram(prog);
         gl.deleteShader(vs);
         gl.deleteShader(fs);
-        gl.getExtension('WEBGL_lose_context')?.loseContext();
       } catch {
         // ignore cleanup errors
       }
