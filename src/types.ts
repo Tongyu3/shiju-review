@@ -198,10 +198,21 @@ export interface PlaybackProgress {
   asmrSegByStory?: Record<string, number>; // storyId -> last segment index
 }
 
+export interface FocusSessionProgress {
+  queueIds: string[];
+  index: number;
+  mastered: number;
+  fuzzy: number;
+  forgot: number;
+  retryIds: string[];
+  updatedAt: number;
+}
+
 export interface StudioDeckPrefs {
   clozeDifficulty: ClozeDifficulty;
   filterMode: 'all' | 'unmastered' | 'cloze';
   chapterFilter: string;
+  focusSession?: FocusSessionProgress;
 }
 
 export interface AppState {

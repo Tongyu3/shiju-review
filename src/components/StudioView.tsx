@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AiExtractConfig,
   ClozeDifficulty,
+  FocusSessionProgress,
   ReviewRating,
   StudyCard,
   StudyDeck,
@@ -176,14 +177,37 @@ export const StudioView: React.FC<StudioViewProps> = ({
     }
   }, [deck?.id]);
 
-  // Persist prefs whenever user adjusts filter / cloze difficulty
+  // Persist prefs whenever user adjusts filter / cloze difficulty / focus session
   const persistPrefs = (patch: Partial<StudioDeckPrefs>) => {
     if (!deck) return;
     onUpdateDeckPrefs(deck.id, {
       clozeDifficulty: patch.clozeDifficulty ?? clozeDifficulty,
       filterMode: patch.filterMode ?? filterMode,
       chapterFilter: patch.chapterFilter ?? chapterFilter,
+      focusSession: 'focusSession' in patch ? patch.focusSession : deckPrefs?.focusSession,
     });
+  };
+
+  const saveFocusProgress = (
+    queueIds: string[],
+    index: number,
+    tallies: { mastered: number; fuzzy: number; forgot: number; retryIds: string[] }
+  ) => {
+    if (!deck) return;
+    const session: FocusSessionProgress = {
+      queueIds,
+      index: Math.max(0, Math.min(Math.max(0, queueIds.length - 1), index)),
+      mastered: tallies.mastered,
+      fuzzy: tallies.fuzzy,
+      forgot: tallies.forgot,
+      retryIds: [...tallies.retryIds],
+      updatedAt: Date.now(),
+    };
+    persistPrefs({ focusSession: session });
+  };
+
+  const clearFocusProgress = () => {
+    persistPrefs({ focusSession: undefined });
   };
 
   // LLM Smart Cloze extraction state
@@ -729,6 +753,58 @@ export const StudioView: React.FC<StudioViewProps> = ({
     });
   };
 
+  // Check if there is an unfinished persisted Focus Mode session for this deck so exit -> re-enter resumes!
+  const resumableFocus = useMemo(() => {
+    const saved = deckPrefs?.focusSession;
+    if (!saved || !Array.isArray(saved.queueIds) || saved.queueIds.length === 0) return null;
+    const existingIds = new Set(sortedCards.map((c) => c.id));
+    const validQueue = saved.queueIds.filter((id) => existingIds.has(id));
+    if (validQueue.length === 0) return null;
+    const safeIndex = Math.max(0, Math.min(validQueue.length - 1, saved.index || 0));
+    const hasProgress =
+      safeIndex > 0 || (saved.mastered || 0) + (saved.fuzzy || 0) + (saved.forgot || 0) > 0;
+    if (!hasProgress) return null;
+    return {
+      queueIds: validQueue,
+      index: safeIndex,
+      mastered: saved.mastered || 0,
+      fuzzy: saved.fuzzy || 0,
+      forgot: saved.forgot || 0,
+      retryIds: (saved.retryIds || []).filter((id) => existingIds.has(id)),
+    };
+  }, [deckPrefs?.focusSession, sortedCards]);
+
+  const startFreshFocusRound = (customIds?: string[]) => {
+    const ids = (customIds && customIds.length > 0 ? customIds : filteredCards.map((c) => c.id));
+    if (ids.length === 0) return;
+    const freshTallies = { mastered: 0, fuzzy: 0, forgot: 0, retryIds: [] as string[] };
+    setFocusQueueIds(ids);
+    setFocusIndex(0);
+    setFocusShowAll(false);
+    setFocusSummary(null);
+    focusTalliesRef.current = freshTallies;
+    saveFocusProgress(ids, 0, freshTallies);
+    setFocusModeOpen(true);
+  };
+
+  const openOrResumeFocus = () => {
+    if (resumableFocus) {
+      setFocusQueueIds(resumableFocus.queueIds);
+      setFocusIndex(resumableFocus.index);
+      setFocusShowAll(false);
+      setFocusSummary(null);
+      focusTalliesRef.current = {
+        mastered: resumableFocus.mastered,
+        fuzzy: resumableFocus.fuzzy,
+        forgot: resumableFocus.forgot,
+        retryIds: [...resumableFocus.retryIds],
+      };
+      setFocusModeOpen(true);
+      return;
+    }
+    startFreshFocusRound();
+  };
+
   if (!deck) {
     return (
       <div className="flex-1 flex items-center justify-center px-6 text-center text-xs app-text-2">
@@ -763,22 +839,23 @@ export const StudioView: React.FC<StudioViewProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {filteredCards.length > 0 && (
+          {(filteredCards.length > 0 || resumableFocus) && (
             <button
               type="button"
-              onClick={() => {
-                setFocusQueueIds(filteredCards.map((c) => c.id));
-                setFocusIndex(0);
-                setFocusShowAll(false);
-                setFocusSummary(null);
-                focusTalliesRef.current = { mastered: 0, fuzzy: 0, forgot: 0, retryIds: [] };
-                setFocusModeOpen(true);
-              }}
+              onClick={openOrResumeFocus}
               className="px-2.5 py-1.5 rounded-xl app-ice-soft text-xs font-semibold flex items-center gap-1 shrink-0"
-              title="进入沉浸单卡专注背诵模式"
+              title={
+                resumableFocus
+                  ? `继续上次进度（第 ${resumableFocus.index + 1}/${resumableFocus.queueIds.length} 张）`
+                  : '进入沉浸单卡专注背诵模式'
+              }
             >
               <IconSparkle className="w-3.5 h-3.5" />
-              <span>专注刷卡</span>
+              <span>
+                {resumableFocus
+                  ? `续刷 ${resumableFocus.index + 1}/${resumableFocus.queueIds.length}`
+                  : '专注刷卡'}
+              </span>
             </button>
           )}
           <button
@@ -1533,13 +1610,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   {focusSummary.retryIds.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setFocusQueueIds(focusSummary.retryIds);
-                        setFocusIndex(0);
-                        setFocusShowAll(false);
-                        setFocusSummary(null);
-                        focusTalliesRef.current = { mastered: 0, fuzzy: 0, forgot: 0, retryIds: [] };
-                      }}
+                      onClick={() => startFreshFocusRound(focusSummary.retryIds)}
                       className="w-full py-3 rounded-2xl app-ink-bg font-semibold"
                     >
                       只复刷忘了与模糊（{focusSummary.retryIds.length} 张）
@@ -1547,12 +1618,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => {
-                      setFocusIndex(0);
-                      setFocusShowAll(false);
-                      setFocusSummary(null);
-                      focusTalliesRef.current = { mastered: 0, fuzzy: 0, forgot: 0, retryIds: [] };
-                    }}
+                    onClick={() => startFreshFocusRound(focusCards.map((c) => c.id))}
                     className="w-full py-2.5 rounded-2xl app-ice-soft font-medium"
                   >
                     全部再来一轮（{focusCards.length} 张）
@@ -1560,6 +1626,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      clearFocusProgress();
                       setFocusSummary(null);
                       setFocusModeOpen(false);
                     }}
@@ -1575,6 +1642,15 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
         const safeIdx = Math.min(focusIndex, focusCards.length - 1);
         const fCard = focusCards[safeIdx];
+        const moveFocusTo = (nextIdx: number) => {
+          setFocusShowAll(false);
+          setFocusIndex(nextIdx);
+          saveFocusProgress(
+            focusCards.map((c) => c.id),
+            nextIdx,
+            focusTalliesRef.current
+          );
+        };
         const advanceFocus = (rating: ReviewRating) => {
           onRateCard(fCard.id, rating);
           const tallies = focusTalliesRef.current;
@@ -1589,8 +1665,15 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
           setFocusShowAll(false);
           if (safeIdx < focusCards.length - 1) {
-            setFocusIndex(safeIdx + 1);
+            const nextIdx = safeIdx + 1;
+            setFocusIndex(nextIdx);
+            saveFocusProgress(
+              focusCards.map((c) => c.id),
+              nextIdx,
+              tallies
+            );
           } else {
+            clearFocusProgress();
             setFocusSummary({
               mastered: tallies.mastered,
               fuzzy: tallies.fuzzy,
@@ -1612,8 +1695,20 @@ export const StudioView: React.FC<StudioViewProps> = ({
               >
                 退出专注
               </button>
-              <div className="font-semibold">
-                专注刷卡 · {String(safeIdx + 1).padStart(2, '0')} / {String(focusCards.length).padStart(2, '0')}
+              <div className="flex items-center gap-1.5">
+                <span className="font-semibold">
+                  专注刷卡 · {String(safeIdx + 1).padStart(2, '0')} / {String(focusCards.length).padStart(2, '0')}
+                </span>
+                {safeIdx > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => startFreshFocusRound()}
+                    title="从第 1 张重新开始本轮专注刷卡"
+                    className="px-2 py-0.5 rounded-md ice-surface-2 text-[11px] app-text-2"
+                  >
+                    重头刷
+                  </button>
+                )}
               </div>
               <button
                 type="button"
@@ -1641,11 +1736,10 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 const dx = t.clientX - start.x;
                 const dy = t.clientY - start.y;
                 if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-                  setFocusShowAll(false);
                   if (dx < 0) {
-                    setFocusIndex((safeIdx + 1) % focusCards.length);
+                    moveFocusTo((safeIdx + 1) % focusCards.length);
                   } else {
-                    setFocusIndex((safeIdx - 1 + focusCards.length) % focusCards.length);
+                    moveFocusTo((safeIdx - 1 + focusCards.length) % focusCards.length);
                   }
                 }
               }}
@@ -1686,10 +1780,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 <div className="flex items-center justify-between pt-2 border-t app-hairline text-xs">
                   <button
                     type="button"
-                    onClick={() => {
-                      setFocusShowAll(false);
-                      setFocusIndex((safeIdx - 1 + focusCards.length) % focusCards.length);
-                    }}
+                    onClick={() => moveFocusTo((safeIdx - 1 + focusCards.length) % focusCards.length)}
                     className="px-3 py-1.5 rounded-xl ice-surface-2 inline-flex items-center gap-1 app-text-2"
                   >
                     <IconPrev className="w-3.5 h-3.5" />
@@ -1716,10 +1807,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setFocusShowAll(false);
-                      setFocusIndex((safeIdx + 1) % focusCards.length);
-                    }}
+                    onClick={() => moveFocusTo((safeIdx + 1) % focusCards.length)}
                     className="px-3 py-1.5 rounded-xl ice-surface-2 inline-flex items-center gap-1 app-text-2"
                   >
                     <span>下一卡</span>
