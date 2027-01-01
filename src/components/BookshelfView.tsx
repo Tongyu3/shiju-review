@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import type { StudyCard, StudyDeck, SubjectSpace } from '../types';
 import { computeScopeRetention, getLocalDayStart, isCardStudied } from '../services/studyTracker';
 import { GooeyTabs } from './GooeyTabs';
@@ -6,8 +6,10 @@ import {
   IconChevronRight,
   IconMenuList,
   IconPlus,
+  IconSearch,
   IconSparkle,
   IconUpload,
+  IconX,
 } from './Icons';
 
 interface BookshelfViewProps {
@@ -34,7 +36,6 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   activeSubcategory,
   decks,
   cards,
-  dueCount,
   onSelectSubject,
   onSelectSubcategory,
   onDeleteSubcategory,
@@ -46,7 +47,10 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   onOpenDeck,
 }) => {
   const [confirmDelSc, setConfirmDelSc] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
   const visibleSubjects = subjects.slice(0, 3);
   const filteredDecks = decks.filter(
     (d) =>
@@ -75,7 +79,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
       }));
   }, [searchQuery, cards, decks, subjects]);
 
-  // Scope cards strictly to active subject (+ active subcategory if selected) so each category tracks independently!
+  // Scope cards strictly to active subject (+ active subcategory if selected)
   const scopedCards = cards.filter(
     (c) =>
       c.subjectId === activeSubject.id &&
@@ -90,7 +94,6 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   const masteredCards = scopedCards.filter((c) => c.mastered).length;
   const reviewedToday = scopedCards.filter((c) => (c.lastReviewedAt || 0) >= todayStart).length;
 
-  // Compute accurate real-time retention strictly for cards that have actually started being memorized
   const retentionPct = computeScopeRetention(scopedCards, now);
 
   const yFromPct = (pct: number) => Math.round(38 - (Math.max(0, Math.min(100, pct)) / 100) * 32);
@@ -110,32 +113,131 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
     totalCards === 0
       ? `提示：「${scopeTitle}」尚未导入卡片`
       : !hasStarted
-      ? `提示：已有 ${totalCards} 句，挖空默背或朗读即自动追踪`
+      ? `已有 ${totalCards} 句 · 挖空或朗读即自动追踪`
       : scopedDueCount > 0
       ? `今日已练 ${reviewedToday} 句 · 还有 ${scopedDueCount} 句待巩固`
       : `今日已练 ${reviewedToday} 句 · 记忆保持良好`;
 
+  const toggleSearch = () => {
+    setSearchOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        window.setTimeout(() => searchInputRef.current?.focus(), 60);
+      } else {
+        setSearchQuery('');
+      }
+      return next;
+    });
+  };
+
   return (
     <div className="flex-1 overflow-y-auto no-scrollbar px-4 pb-24 space-y-3.5">
-      {/* Header */}
-      <div className="flex items-center justify-between pt-2">
-        <div>
-          <p className="text-xs app-text-2">
+      {/* Header: Space title + Collapsible Search Icon + Original Liquid Glass Orb */}
+      <div className="flex items-center justify-between pt-2 gap-2">
+        <div className="min-w-0">
+          <p className="text-xs app-text-2 truncate">
             当前空间 · <span className="app-ice font-medium">{activeSubject.name}</span>
           </p>
           <h1 className="text-lg font-semibold tracking-tight">我的复习书架</h1>
         </div>
-        <button
-          type="button"
-          onClick={onOpenMaterials}
-          title="自定义自然材质开关"
-          className="w-9 h-9 rounded-full liquid-glass-orb flex items-center justify-center app-ice active:scale-95 transition"
-        >
-          <IconSparkle className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {cards.length > 0 && (
+            <button
+              type="button"
+              onClick={toggleSearch}
+              title={searchOpen ? '收起全局搜索' : '全局搜索知识点'}
+              className={`w-9 h-9 rounded-full flex items-center justify-center active:scale-95 transition ${
+                searchOpen || searchQuery.trim()
+                  ? 'app-ice-soft'
+                  : 'ice-card app-text-2'
+              }`}
+            >
+              <IconSearch className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenMaterials}
+            title="自定义自然材质开关"
+            className="w-9 h-9 rounded-full liquid-glass-orb flex items-center justify-center app-ice active:scale-95 transition"
+          >
+            <IconSparkle className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
-      {/* Top Hero: Left Square Import + Right Rectangular Ebbinghaus Curve & Tip */}
+      {/* Collapsible Global Search Drawer (Hidden by default -> clean spacious bookshelf) */}
+      {(searchOpen || searchQuery.trim()) && cards.length > 0 && (
+        <div className="space-y-2 ink-wash-anim">
+          <div className="flex items-center gap-2 px-3 py-2 rounded-2xl ice-card">
+            <IconSearch className="w-3.5 h-3.5 app-text-3 shrink-0" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="跨学科搜索知识点、批注或章节..."
+              className="flex-1 bg-transparent text-xs focus:outline-none min-w-0"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (searchQuery) {
+                  setSearchQuery('');
+                } else {
+                  setSearchOpen(false);
+                }
+              }}
+              className="p-1 rounded-full app-text-3 hover:opacity-80 shrink-0"
+              title={searchQuery ? '清空搜索' : '收起搜索'}
+            >
+              <IconX className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {searchQuery.trim() && (
+            <div className="ice-card rounded-2xl p-2.5 space-y-1.5 max-h-60 overflow-y-auto no-scrollbar text-xs">
+              <div className="flex items-center justify-between px-1 text-[11px] app-text-3">
+                <span>找到 {searchResults.length} 条匹配句卡</span>
+                <span>点击直达卡组</span>
+              </div>
+              {searchResults.length === 0 ? (
+                <div className="py-4 text-center app-text-3">
+                  未找到包含「{searchQuery.trim()}」的知识点
+                </div>
+              ) : (
+                searchResults.map(({ card, deckTitle, subjectName }) => (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSearchOpen(false);
+                      onOpenDeck(card.deckId);
+                    }}
+                    className="w-full text-left p-2.5 rounded-xl ice-surface-2 hover:opacity-90 transition space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[10px] app-text-3">
+                      <span className="truncate">
+                        {subjectName} · {deckTitle}
+                      </span>
+                      <span className="shrink-0 app-ice">
+                        {card.mastered
+                          ? '已熟记'
+                          : (card.practiceCount || 0) > 0
+                          ? `已练${card.practiceCount}次`
+                          : '未开始'}
+                      </span>
+                    </div>
+                    <div className="line-clamp-2 text-[12px] leading-5 app-text">{card.text}</div>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Preserved Hero: Left Square Import + Right Rectangular Ebbinghaus Curve & Tip */}
       <div className="grid grid-cols-12 gap-2.5 items-stretch">
         <button
           type="button"
@@ -167,7 +269,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                   : 'app-ice-soft'
               }`}
             >
-              {!hasStarted ? '未开始' : `保持率 ${retentionPct}%`}
+              {!hasStarted ? '未开始' : `${retentionPct}%`}
             </span>
           </div>
           <svg viewBox="0 0 180 42" className="w-full h-10 my-1 overflow-visible">
@@ -213,63 +315,6 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
         </button>
       </div>
 
-      {/* Global Quick Search Across All Decks & Cards */}
-      {cards.length > 0 && (
-        <div className="space-y-2">
-          <div className="relative">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="全局搜索知识点、批注或章节..."
-              className="w-full px-3.5 py-2 pr-8 rounded-2xl ice-card text-xs focus:outline-none"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs app-text-3 px-1"
-              >
-                ×
-              </button>
-            )}
-          </div>
-          {searchQuery.trim() && (
-            <div className="ice-card rounded-2xl p-2.5 space-y-1.5 max-h-60 overflow-y-auto no-scrollbar text-xs">
-              <div className="flex items-center justify-between px-1 text-[11px] app-text-3">
-                <span>找到 {searchResults.length} 条匹配句卡</span>
-                <span>点击直达卡组</span>
-              </div>
-              {searchResults.length === 0 ? (
-                <div className="py-4 text-center app-text-3">未找到包含「{searchQuery.trim()}」的知识点</div>
-              ) : (
-                searchResults.map(({ card, deckTitle, subjectName }) => (
-                  <button
-                    key={card.id}
-                    type="button"
-                    onClick={() => {
-                      setSearchQuery('');
-                      onOpenDeck(card.deckId);
-                    }}
-                    className="w-full text-left p-2.5 rounded-xl ice-surface-2 hover:opacity-90 transition space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-[10px] app-text-3">
-                      <span className="truncate">
-                        {subjectName} · {deckTitle}
-                      </span>
-                      <span className="shrink-0 app-ice">
-                        {card.mastered ? '已熟记' : (card.practiceCount || 0) > 0 ? `已练${card.practiceCount}次` : '未开始'}
-                      </span>
-                    </div>
-                    <div className="line-clamp-2 text-[12px] leading-5 app-text">{card.text}</div>
-                  </button>
-                ))
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
       {/* Gooey Subject Bar + Expand All Categories Button */}
       <div className="flex items-center gap-2">
         <GooeyTabs
@@ -285,6 +330,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
         <button
           type="button"
           onClick={onOpenAllCats}
+          title="查看全部学科空间"
           className="h-8 px-2.5 rounded-full ice-card text-xs font-medium app-text-2 inline-flex items-center gap-1 shrink-0 hover:opacity-85 transition"
         >
           <IconMenuList className="w-3.5 h-3.5" />
@@ -292,7 +338,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
         </button>
       </div>
 
-      {/* Subcategories Strip (Flex-Wrap: Zero Clipping + Inline Delete for Selected Subcategory) */}
+      {/* Subcategories Strip */}
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         {activeSubject.subcategories.map((sc) => {
           const active = sc === activeSubcategory;
@@ -348,8 +394,8 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
         </button>
       </div>
 
-      {/* Stage-Manager Layered Deck List */}
-      <div key={`${activeSubject.id}_${activeSubcategory}`} className="space-y-3 ink-wash-anim">
+      {/* Cleaner Layered Deck List */}
+      <div key={`${activeSubject.id}_${activeSubcategory}`} className="space-y-2.5 ink-wash-anim">
         {filteredDecks.length === 0 ? (
           <div className="ice-card rounded-2xl p-6 text-center space-y-2.5">
             <div className="text-xs app-text-2">
@@ -367,29 +413,40 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
           filteredDecks.map((deck) => {
             const deckCards = cards.filter((c) => c.deckId === deck.id);
             const masteredCount = deckCards.filter((c) => c.mastered).length;
-            const progress = deckCards.length > 0 ? Math.round((masteredCount / deckCards.length) * 100) : 0;
+            const deckDueCount = deckCards.filter(
+              (c) => !c.mastered || c.nextReviewAt <= now
+            ).length;
+            const progress =
+              deckCards.length > 0 ? Math.round((masteredCount / deckCards.length) * 100) : 0;
             const chaptersCount = new Set(deckCards.map((c) => c.chapterTitle)).size;
-            const clozeCount = deckCards.reduce((sum, c) => sum + c.clozeTerms.length, 0);
 
             return (
               <div
                 key={deck.id}
                 onClick={() => onOpenDeck(deck.id)}
-                className="cursor-pointer ice-card stage-card rounded-2xl p-4 space-y-3 active:scale-[0.99]"
+                className="cursor-pointer ice-card stage-card rounded-2xl px-4 py-3.5 space-y-2.5 active:scale-[0.99]"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="px-2 py-0.5 rounded-md text-xs font-medium app-ice-soft">
-                        {deck.subcategory}
-                      </span>
-                      <span className="text-xs app-text-3">
-                        {chaptersCount} 章 · {deckCards.length} 张句卡
-                      </span>
-                    </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <h3 className="text-sm font-semibold truncate">{deck.title}</h3>
+                    <span className="px-1.5 py-0.5 rounded-md text-[10px] font-medium app-ice-soft shrink-0">
+                      {deck.subcategory}
+                    </span>
                   </div>
-                  <span className="text-xs font-semibold app-ice shrink-0">{progress}%</span>
+                  {deckDueCount > 0 ? (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold app-amber-soft shrink-0">
+                      待复习 {deckDueCount}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] app-text-3 shrink-0">已巩固</span>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] app-text-2">
+                  <span>
+                    {chaptersCount} 章 · {deckCards.length} 张句卡 · 已熟记 {masteredCount} 张
+                  </span>
+                  <span className="font-semibold app-ice">{progress}%</span>
                 </div>
 
                 <div className="h-1.5 rounded-full ice-surface-2 overflow-hidden">
@@ -397,17 +454,6 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                     className="h-full rounded-full transition-all duration-500"
                     style={{ width: `${progress}%`, background: 'var(--app-ice)' }}
                   />
-                </div>
-
-                <div className="flex items-center justify-between text-xs app-text-2">
-                  <span>
-                    {clozeCount > 0 ? `${clozeCount} 处考点词` : '智能分词挖空'} · 已熟记{' '}
-                    {masteredCount} 句
-                  </span>
-                  <span className="app-ink font-medium inline-flex items-center gap-0.5">
-                    进入拼卡
-                    <IconChevronRight className="w-3.5 h-3.5" />
-                  </span>
                 </div>
               </div>
             );

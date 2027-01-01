@@ -36,17 +36,22 @@ import {
 } from '../services/ttsService';
 import {
   IconCheck,
+  IconChevronDown,
   IconEdit,
+  IconMenuList,
   IconMic,
+  IconMoon,
   IconNext,
   IconPause,
   IconPlay,
   IconPlus,
   IconPrev,
+  IconRain,
   IconRefresh,
   IconSliders,
   IconSparkle,
   IconTrash,
+  IconX,
 } from './Icons';
 
 interface AsmrViewProps {
@@ -192,6 +197,10 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
   const [pauseCountdown, setPauseCountdown] = useState<number | null>(null);
   const [ambientPreset, setAmbientPreset] = useState<AmbientPreset>('rain');
   const [ambientVol, setAmbientVol] = useState(0.16);
+  const [showConfigSheet, setShowConfigSheet] = useState(false);
+  const [showStorySheet, setShowStorySheet] = useState(false);
+  const [showAmbientSheet, setShowAmbientSheet] = useState(false);
+  const [scriptExpanded, setScriptExpanded] = useState(false);
 
   // Persona editor modal
   const [editingPersona, setEditingPersona] = useState<AsmrPersona | null>(null);
@@ -216,8 +225,24 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
   const pauseTimerRef = useRef<number | null>(null);
   const lastStoryIdRef = useRef<string>('');
 
-  const asmrBackRef = useRef({ editingSeg, editingPersona, showCardPicker, showAsmrSettings });
-  asmrBackRef.current = { editingSeg, editingPersona, showCardPicker, showAsmrSettings };
+  const asmrBackRef = useRef({
+    editingSeg,
+    editingPersona,
+    showCardPicker,
+    showAsmrSettings,
+    showConfigSheet,
+    showStorySheet,
+    showAmbientSheet,
+  });
+  asmrBackRef.current = {
+    editingSeg,
+    editingPersona,
+    showCardPicker,
+    showAsmrSettings,
+    showConfigSheet,
+    showStorySheet,
+    showAmbientSheet,
+  };
 
   useEffect(() => {
     const onBack = (e: Event) => {
@@ -233,6 +258,15 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
         e.preventDefault();
       } else if (cur.showAsmrSettings) {
         setShowAsmrSettings(false);
+        e.preventDefault();
+      } else if (cur.showAmbientSheet) {
+        setShowAmbientSheet(false);
+        e.preventDefault();
+      } else if (cur.showStorySheet) {
+        setShowStorySheet(false);
+        e.preventDefault();
+      } else if (cur.showConfigSheet) {
+        setShowConfigSheet(false);
         e.preventDefault();
       }
     };
@@ -673,103 +707,66 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
     }
   };
 
+  const activeBlendMeta =
+    ASMR_BLEND_STYLES.find((s) => s.key === (settings.blendStyle || 'story_weave')) ||
+    ASMR_BLEND_STYLES[0];
+  const activeAmbientLabel =
+    AMBIENT_OPTIONS.find((o) => o.key === ambientPreset)?.label || '无底噪';
+
   return (
-    <div className="space-y-3.5 pb-6">
-      {/* 1. Persona Selector & Custom Persona Builder */}
-      <div className="rounded-2xl p-3.5 ice-card space-y-2.5 text-xs">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <IconSparkle className="w-3.5 h-3.5 app-plum shrink-0" />
-            <span className="font-semibold">陪伴人设</span>
-            <span className="px-1.5 py-0.5 rounded-md app-plum-soft text-[10px] shrink-0">
-              {TEASE_OPTIONS.find((x) => x.key === activePersona.teaseLevel)?.label || '轻撩'}
-            </span>
+    <div className="space-y-3 pb-6">
+      {/* 1. Compact Top Config Capsule + Generate Button (Replaces giant Persona + Card Pool + Blend forms!) */}
+      <div className="rounded-2xl px-2.5 py-2 ice-card flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setShowConfigSheet(true)}
+          className="flex items-center gap-2.5 min-w-0 flex-1 text-left active:opacity-80 transition"
+        >
+          <span className="w-8 h-8 rounded-full app-plum-soft flex items-center justify-center shrink-0">
+            <IconMoon className="w-4 h-4" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1 min-w-0">
+              <span className="text-xs font-semibold truncate">
+                {activePersona.name} · {activeBlendMeta.label}
+              </span>
+              <IconChevronDown className="w-3 h-3 app-text-3 shrink-0" />
+            </div>
+            <div className="text-[11px] app-text-3 truncate mt-0.5">
+              已选 {selectedCardIds.length} 卡 · {scopeLabel} · 点击换人设/配置
+            </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowAsmrSettings(true)}
-              className="px-2 py-1 rounded-lg ice-surface-2 app-text-2 inline-flex items-center gap-1"
-            >
-              <IconSliders className="w-3 h-3" />
-              <span>ASMR 设置</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openEditPersona(activePersona)}
-              className="px-2 py-1 rounded-lg ice-surface-2 app-text-2 inline-flex items-center gap-1"
-            >
-              <IconEdit className="w-3 h-3" />
-              <span>编辑</span>
-            </button>
-            <button
-              type="button"
-              onClick={openNewPersona}
-              className="px-2 py-1 rounded-lg app-ice-soft font-medium inline-flex items-center gap-0.5"
-            >
-              <IconPlus className="w-3 h-3" />
-              <span>自定义</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          {personas.map((p) => {
-            const active = p.id === activePersona.id;
-            const canDelete = Boolean(p.isCustom) && personas.length > 1;
-            const delKey = `p_${p.id}`;
-            const confirming = confirmKey === delKey;
-            return (
-              <div
-                key={p.id}
-                className={`inline-flex items-center rounded-xl overflow-hidden transition ${
-                  active ? 'app-ink-bg font-medium' : 'ice-surface-2 app-text-2'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSelectPersona(p.id);
-                    setConfirmKey(null);
-                  }}
-                  className={`py-1.5 ${canDelete ? 'pl-2.5 pr-1' : 'px-2.5'}`}
-                >
-                  {p.name}
-                </button>
-                {canDelete && (
-                  <button
-                    type="button"
-                    onClick={() => requestConfirm(delKey, () => onDeletePersona(p.id))}
-                    className={`pr-2 pl-1 py-1.5 text-[11px] ${
-                      confirming ? 'bg-red-500 text-white font-semibold' : 'opacity-70'
-                    }`}
-                  >
-                    {confirming ? '删?' : '×'}
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="space-y-1">
-          {activePersona.voiceStyle && (
-            <p className="text-[11px] app-ice leading-relaxed line-clamp-1">
-              声线质感：{activePersona.voiceStyle}
-            </p>
-          )}
-          <p className="text-[11px] app-text-3 leading-relaxed line-clamp-2">
-            称呼「{activePersona.userNickname || '你'}」· {activePersona.personality}
-          </p>
-        </div>
+        </button>
+        <button
+          type="button"
+          disabled={isGenerating || partitionPool.length === 0}
+          onClick={() => handleGenerate(true)}
+          className="px-3 py-1.5 rounded-full app-ink-bg text-xs font-semibold inline-flex items-center gap-1 shrink-0 disabled:opacity-55 active:scale-95 transition"
+        >
+          <IconSparkle className={`w-3.5 h-3.5 ${isGenerating ? 'animate-spin' : ''}`} />
+          <span>{isGenerating ? '创作中...' : '新剧情'}</span>
+        </button>
       </div>
 
-      {/* 2. Knowledge Card Partition Pool + Shuffle & Generate Story Actions */}
+      {genNotice && (
+        <div className="px-3 py-2 rounded-xl app-amber-soft text-[11px] leading-5 flex items-center justify-between gap-2">
+          <span>{genNotice}</span>
+          <button
+            type="button"
+            onClick={() => setGenNotice(null)}
+            className="p-0.5 rounded-md ice-card app-text-2 shrink-0"
+          >
+            <IconX className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
+      {/* 2. Empty Pool or First-Time Prompt */}
       {partitionPool.length === 0 ? (
         <div className="rounded-3xl p-6 ice-card text-center space-y-3 text-xs">
           <div className="text-sm font-semibold">先导入几条知识点卡片</div>
           <p className="app-text-2 leading-5">
-            导入课件并拆句拼卡后，就能从同一分区随机打乱混搭考点，让大模型按你设定的人设编排成每天不重样的贴耳 ASMR 伴读剧本。
+            导入课件并拆句拼卡后，就能从同一分区打乱混搭考点，按你设定的人设编排成每天不重样的贴耳 ASMR 伴读剧本。
           </p>
           <button
             type="button"
@@ -779,164 +776,40 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
             去拆句导入文档
           </button>
         </div>
-      ) : (
-        <div className="rounded-2xl p-3.5 ice-card space-y-2.5 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="font-semibold truncate">
-                {scopeLabel}（共 {partitionPool.length} 卡 · 已选 {selectedCardIds.length} 条）
-              </div>
-              <div className="text-[11px] app-text-3 mt-0.5 truncate">
-                {aiConfig.apiKey.trim()
-                  ? `大模型 ${aiConfig.model || '已连接'} · ${
-                      settings.autoFreshScene ? '自动切换新鲜场景' : '固定场景'
-                    }`
-                  : '未接大模型（将用本地混搭模板 · 接大模型效果更惊艳）'}
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  const fresh = pickFreshMixedCards(partitionPool, settings, stories);
-                  setSelectedCardIds(fresh.map((c) => c.id));
-                }}
-                title="随机换一批该分区里的考点"
-                className="px-2 py-1.5 rounded-xl ice-surface-2 font-medium app-text inline-flex items-center gap-1"
-              >
-                <IconRefresh className="w-3 h-3" />
-                <span>换一批</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowCardPicker(true)}
-                className="px-2.5 py-1.5 rounded-xl ice-surface-2 font-medium app-text"
-              >
-                自选
-              </button>
-              {!aiConfig.apiKey.trim() && (
-                <button
-                  type="button"
-                  onClick={onOpenAiConfig}
-                  className="px-2 py-1.5 rounded-xl app-ice-soft font-medium inline-flex items-center gap-1"
-                >
-                  <IconSliders className="w-3 h-3" />
-                  <span>接AI</span>
-                </button>
-              )}
-            </div>
+      ) : !activeStory ? (
+        <div className="rounded-3xl p-6 ice-card text-center space-y-3.5 text-xs">
+          <div className="w-12 h-12 rounded-2xl app-plum-soft mx-auto flex items-center justify-center">
+            <IconMoon className="w-6 h-6" />
           </div>
-
-          {/* Narrative Blending Style Quick Switcher (1-tap switch before generating) */}
           <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11px] app-text-3 px-0.5">
-              <span>知识点融入方式</span>
-              <span className="app-ice">
-                {settings.autoVoiceTone !== false ? '逐幕自动语气已开启' : '固定柔和语气'}
-              </span>
-            </div>
-            <div className="grid grid-cols-4 gap-1.5">
-              {ASMR_BLEND_STYLES.map((st) => {
-                const active = (settings.blendStyle || 'story_weave') === st.key;
-                return (
-                  <button
-                    key={st.key}
-                    type="button"
-                    onClick={() => onUpdateSettings({ ...settings, blendStyle: st.key })}
-                    className={`py-1.5 px-1 rounded-xl text-[11px] font-medium transition text-center ${
-                      active ? 'app-ink-bg font-semibold' : 'ice-surface-2 app-text-2'
-                    }`}
-                  >
-                    {st.label}
-                  </button>
-                );
-              })}
-            </div>
+            <div className="text-sm font-semibold">开启第一段耳边伴读剧情</div>
+            <p className="app-text-2 leading-5">
+              当前人设「{activePersona.name}」· 已备好 {selectedCardIds.length} 条考点，将自然融入情绪连贯的有声剧台本。
+            </p>
           </div>
-
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2 pt-1">
             <button
               type="button"
               disabled={isGenerating}
               onClick={() => handleGenerate(true)}
-              className="py-2.5 px-2.5 rounded-xl app-ink-bg font-semibold flex items-center justify-center gap-1.5 disabled:opacity-60 active:scale-[0.99] transition"
+              className="py-2.5 px-3 rounded-2xl app-ink-bg font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
             >
-              <IconSparkle className={`w-3.5 h-3.5 shrink-0 ${isGenerating ? 'animate-spin' : ''}`} />
-              <span className="truncate">
-                {isGenerating ? '正在创作新故事...' : '打乱混搭新故事'}
-              </span>
+              <IconSparkle className={`w-3.5 h-3.5 ${isGenerating ? 'animate-spin' : ''}`} />
+              <span>{isGenerating ? '创作中...' : '打乱混搭新故事'}</span>
             </button>
             <button
               type="button"
               disabled={isGenerating || selectedCardIds.length === 0}
               onClick={() => handleGenerate(false)}
-              className="py-2.5 px-2.5 rounded-xl app-ice-soft font-semibold flex items-center justify-center gap-1.5 disabled:opacity-60 active:scale-[0.99] transition"
+              className="py-2.5 px-3 rounded-2xl app-ice-soft font-semibold disabled:opacity-60"
             >
-              <span className="truncate">按已选 {selectedCardIds.length} 卡生成</span>
+              按已选 {selectedCardIds.length} 卡生成
             </button>
           </div>
-
-          {genNotice && (
-            <div className="p-2.5 rounded-xl app-amber-soft text-[11px] leading-5 flex items-center justify-between gap-2">
-              <span>{genNotice}</span>
-              <button
-                type="button"
-                onClick={() => setGenNotice(null)}
-                className="px-1.5 py-0.5 rounded-md ice-card app-text-2 shrink-0"
-              >
-                ×
-              </button>
-            </div>
-          )}
         </div>
-      )}
+      ) : null}
 
-      {/* 3. Saved Stories Switcher (Replay anytime with zero LLM / TTS cost!) */}
-      {stories.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 text-xs">
-          {stories.map((st) => {
-            const active = activeStory?.id === st.id;
-            const sDelKey = `story_${st.id}`;
-            const confirming = confirmKey === sDelKey;
-            return (
-              <div
-                key={st.id}
-                className={`inline-flex items-center rounded-xl overflow-hidden max-w-full transition ${
-                  active ? 'app-ice-soft font-medium' : 'ice-card app-text-2'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    stopStoryPlayback();
-                    setActiveStoryId(st.id);
-                    setConfirmKey(null);
-                  }}
-                  className="pl-2.5 pr-1.5 py-1.5 truncate max-w-[180px]"
-                >
-                  {st.title}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    requestConfirm(sDelKey, () => {
-                      if (activeStory?.id === st.id) stopStoryPlayback();
-                      onDeleteStory(st.id);
-                    })
-                  }
-                  className={`px-2 py-1.5 text-[11px] shrink-0 ${
-                    confirming ? 'bg-red-500 text-white font-semibold' : 'opacity-70'
-                  }`}
-                >
-                  {confirming ? '删?' : '×'}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* 4. Active Immersive ASMR Stage Card + Ambient Mixer + Editable Script */}
+      {/* 3. Immersive ASMR Stage Card (~70% viewport focus!) */}
       {activeStory && currentSeg && (() => {
         const currentActMeta = getActDisplayMeta(currentSeg.act, activeStory.blendStyle);
         const prevSegForStage = segIndex > 0 ? activeStory.segments[segIndex - 1] : null;
@@ -948,143 +821,563 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
           prevSegForStage
         );
         return (
-        <div className="space-y-3">
-          <div className="rounded-3xl p-5 ice-card space-y-3.5">
-            {activeStory.emotionArc && (
-              <div className="px-2.5 py-1 rounded-xl ice-surface-2 text-[10px] app-text-2 truncate">
-                全篇情绪弧线：{activeStory.emotionArc}
-              </div>
-            )}
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0 ${
-                    currentActMeta.badgeClass
-                  }`}
-                >
-                  {currentActMeta.title}
-                </span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-medium app-ice-soft shrink-0">
-                  {currentTone.label} · {currentTone.rateFactor.toFixed(2)}x
-                </span>
-                <span className="text-[11px] app-text-3 truncate">{currentSeg.cue}</span>
-              </div>
-              <div className={`flex items-end gap-1 h-4 shrink-0 ${isPlaying ? '' : 'wave-paused'}`}>
-                <span className="wave-bar w-1 h-4 rounded-full" style={{ background: 'var(--app-plum)', animationDelay: '0s' }} />
-                <span className="wave-bar w-1 h-4 rounded-full" style={{ background: 'var(--app-ice)', animationDelay: '0.2s' }} />
-                <span className="wave-bar w-1 h-4 rounded-full" style={{ background: 'var(--app-plum)', animationDelay: '0.4s' }} />
-                <span className="wave-bar w-1 h-4 rounded-full" style={{ background: 'var(--app-ice)', animationDelay: '0.15s' }} />
-              </div>
-            </div>
-
-            <p className="text-[15px] leading-7 font-medium break-words">
-              {currentSeg.spokenText}
-            </p>
-
-            {settings.autoVoiceTone !== false && (currentSeg.emotionTransition || currentTone.instruction) && (
-              <div className="px-3 py-1.5 rounded-xl ice-surface-2 text-[11px] app-text-3 leading-5 space-y-0.5">
-                {currentSeg.emotionTransition && (
-                  <div className="app-text-2 font-medium">情绪承接：{currentSeg.emotionTransition}</div>
-                )}
-                <div className="line-clamp-2">自动语气导演：{currentTone.instruction}</div>
-              </div>
-            )}
-
-            {currentSeg.highlightedPoint && (
-              <div className="px-3 py-1.5 rounded-xl ice-surface-2 text-[11px] app-text-2 flex items-center gap-1.5">
-                <IconMic className="w-3 h-3 app-ice shrink-0" />
-                <span className="truncate">自然融入考点：{currentSeg.highlightedPoint}</span>
-              </div>
-            )}
-
-            <div className="pt-2 border-t app-hairline flex items-center justify-between gap-2 text-xs">
-              <span className="app-text-3 truncate">
-                {pauseCountdown !== null ? `留白停顿 ${pauseCountdown}s...` : stageText}
-              </span>
-              <div className="flex items-center gap-2 shrink-0">
+          <div className="space-y-3">
+            <div className="rounded-3xl p-5 ice-card space-y-4">
+              {/* Story Selector Header + Auto-Tone Pill */}
+              <div className="flex items-center justify-between gap-2">
                 <button
                   type="button"
-                  onClick={onOpenTtsConfig}
-                  className="app-ice text-[11px] font-medium"
+                  onClick={() => setShowStorySheet(true)}
+                  className="flex items-center gap-1 min-w-0 text-left hover:opacity-80 transition"
                 >
-                  换音色
+                  <span className="text-xs font-semibold truncate">{activeStory.title}</span>
+                  <IconChevronDown className="w-3 h-3 app-text-3 shrink-0" />
+                </button>
+                <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold app-plum-soft shrink-0">
+                  {currentTone.label} · {currentTone.rateFactor.toFixed(2)}x
+                </span>
+              </div>
+
+              {/* Segmented Emotion Arc Progress Bar */}
+              <div className="flex items-center gap-1.5">
+                <div className="flex-1 flex items-center gap-1">
+                  {activeStory.segments.map((seg, i) => (
+                    <button
+                      key={seg.id}
+                      type="button"
+                      onClick={() => {
+                        if (isPlaying) playFromSegment(activeStory, i, false);
+                        else setSegIndex(i);
+                      }}
+                      title={`跳转第 ${i + 1} 段`}
+                      className="flex-1 h-1 rounded-full transition-all"
+                      style={{
+                        background:
+                          i <= segIndex ? 'var(--app-plum)' : 'var(--app-surface-2)',
+                      }}
+                    />
+                  ))}
+                </div>
+                <span className="text-[10px] app-text-3 shrink-0">
+                  {segIndex + 1}/{activeStory.segments.length}
+                </span>
+              </div>
+
+              {/* Centered Serene Dialogue Block */}
+              <div className="py-2 px-1 text-center space-y-2.5">
+                <div className="text-[11px] app-plum tracking-wide truncate">
+                  — {currentSeg.cue || currentActMeta.title} —
+                </div>
+                <p className="text-[15.5px] leading-8 font-medium break-words">
+                  {currentSeg.spokenText}
+                </p>
+                {currentSeg.highlightedPoint && (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full app-ice-soft text-[11px] font-medium max-w-full">
+                    <IconMic className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{currentSeg.highlightedPoint}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Subtle Audio Waves + Live Status */}
+              <div className="flex items-center justify-center gap-2.5">
+                <div className={`flex items-end gap-1 h-3.5 shrink-0 ${isPlaying ? '' : 'wave-paused'}`}>
+                  <span className="wave-bar w-0.5 h-3.5 rounded-full" style={{ background: 'var(--app-plum)', animationDelay: '0s' }} />
+                  <span className="wave-bar w-0.5 h-3.5 rounded-full" style={{ background: 'var(--app-ice)', animationDelay: '0.18s' }} />
+                  <span className="wave-bar w-0.5 h-3.5 rounded-full" style={{ background: 'var(--app-plum)', animationDelay: '0.36s' }} />
+                  <span className="wave-bar w-0.5 h-3.5 rounded-full" style={{ background: 'var(--app-ice)', animationDelay: '0.12s' }} />
+                </div>
+                <span className="text-[11px] app-text-3 truncate">
+                  {pauseCountdown !== null ? `留白停顿 ${pauseCountdown}s...` : stageText}
+                </span>
+              </div>
+
+              {/* Transport Controls */}
+              <div className="flex items-center justify-center gap-6 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const prev = Math.max(0, segIndex - 1);
+                    if (isPlaying) playFromSegment(activeStory, prev, false);
+                    else setSegIndex(prev);
+                  }}
+                  className="w-10 h-10 rounded-full ice-surface-2 flex items-center justify-center app-text-2 active:scale-95 transition"
+                >
+                  <IconPrev className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isPlaying) stopStoryPlayback();
+                    else playFromSegment(activeStory, segIndex, false);
+                  }}
+                  className="w-13 h-13 rounded-full app-ink-bg flex items-center justify-center shadow-lg active:scale-95 transition"
+                >
+                  {isPlaying ? (
+                    <IconPause className="w-5 h-5" />
+                  ) : (
+                    <IconPlay className="w-5 h-5 ml-0.5" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = Math.min(activeStory.segments.length - 1, segIndex + 1);
+                    if (isPlaying) playFromSegment(activeStory, next, false);
+                    else setSegIndex(next);
+                  }}
+                  className="w-10 h-10 rounded-full ice-surface-2 flex items-center justify-center app-text-2 active:scale-95 transition"
+                >
+                  <IconNext className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Single-Line Compact Bottom Utility Row (Ambient + Regenerate + Voice) */}
+              <div className="pt-3 border-t app-hairline flex items-center justify-between gap-2 text-[11px] app-text-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAmbientSheet(true)}
+                  className="inline-flex items-center gap-1 hover:opacity-80 transition truncate"
+                >
+                  <IconRain className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {activeAmbientLabel}
+                    {ambientPreset !== 'off' ? ` · ${Math.round(ambientVol * 250)}%` : ''}
+                  </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => playFromSegment(activeStory, segIndex, true)}
-                  className="inline-flex items-center gap-1 app-text-2 text-[11px]"
+                  className="inline-flex items-center gap-1 hover:opacity-80 transition shrink-0"
                 >
                   <IconRefresh className="w-3 h-3" />
                   <span>重生成</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={onOpenTtsConfig}
+                  className="app-ice font-semibold inline-flex items-center gap-0.5 shrink-0"
+                >
+                  <span>音色</span>
+                  <IconChevronDown className="w-3 h-3" />
+                </button>
               </div>
             </div>
 
-            {/* Transport Controls */}
-            <div className="pt-1 flex items-center justify-center gap-6">
+            {/* 4. Collapsible Script Timeline Bar */}
+            <div className="space-y-2 text-xs">
               <button
                 type="button"
-                onClick={() => {
-                  const prev = Math.max(0, segIndex - 1);
-                  if (isPlaying) playFromSegment(activeStory, prev, false);
-                  else setSegIndex(prev);
-                }}
-                className="w-10 h-10 rounded-full ice-surface-2 flex items-center justify-center app-text-2"
+                onClick={() => setScriptExpanded((v) => !v)}
+                className="w-full px-3.5 py-2.5 rounded-2xl ice-card flex items-center justify-between gap-2 transition active:scale-[0.99]"
               >
-                <IconPrev className="w-4 h-4" />
+                <span className="font-semibold inline-flex items-center gap-2 truncate">
+                  <IconMenuList className="w-3.5 h-3.5 app-text-2 shrink-0" />
+                  <span className="truncate">
+                    {scriptExpanded ? '收起完整剧情台本' : '展开完整剧情台本'}（
+                    {activeStory.segments.length} 段）
+                  </span>
+                </span>
+                <IconChevronDown
+                  className={`w-3.5 h-3.5 app-text-3 shrink-0 transition-transform ${
+                    scriptExpanded ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  if (isPlaying) stopStoryPlayback();
-                  else playFromSegment(activeStory, segIndex, false);
-                }}
-                className="w-13 h-13 rounded-full app-ink-bg flex items-center justify-center shadow-lg active:scale-95 transition"
-              >
-                {isPlaying ? (
-                  <IconPause className="w-5 h-5" />
-                ) : (
-                  <IconPlay className="w-5 h-5 ml-0.5" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const next = Math.min(activeStory.segments.length - 1, segIndex + 1);
-                  if (isPlaying) playFromSegment(activeStory, next, false);
-                  else setSegIndex(next);
-                }}
-                className="w-10 h-10 rounded-full ice-surface-2 flex items-center justify-center app-text-2"
-              >
-                <IconNext className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Ambient White-Noise Soundscape Mixer (100% Offline Web Audio) */}
-          <div className="rounded-2xl p-3 ice-card space-y-2 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-medium app-text-2">环境白噪音底噪</span>
-              {ambientPreset !== 'off' && (
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] app-text-3">{Math.round(ambientVol * 250)}%</span>
-                  <input
-                    type="range"
-                    min={0.04}
-                    max={0.4}
-                    step={0.02}
-                    value={ambientVol}
-                    onChange={(e) => {
-                      const v = parseFloat(e.target.value);
-                      setAmbientVol(v);
-                      ambientAudio.setVolume(v);
-                    }}
-                    className="w-20 accent-current"
-                  />
+              {scriptExpanded && (
+                <div className="space-y-2 ink-wash-anim">
+                  {activeStory.emotionArc && (
+                    <div className="px-3 py-1.5 rounded-xl ice-surface-2 text-[11px] app-text-2">
+                      情绪弧线：{activeStory.emotionArc}
+                    </div>
+                  )}
+                  {activeStory.segments.map((seg, idx) => {
+                    const isCur = idx === segIndex;
+                    const segActMeta = getActDisplayMeta(seg.act, activeStory.blendStyle);
+                    const segMoodKey = inferAsmrMood(seg, activePersona, activeStory.blendStyle);
+                    const segMoodLabel = ASMR_MOOD_PROFILES[segMoodKey].label;
+                    return (
+                      <div
+                        key={seg.id}
+                        onClick={() => {
+                          if (isPlaying) playFromSegment(activeStory, idx, false);
+                          else setSegIndex(idx);
+                        }}
+                        className={`p-3 rounded-2xl cursor-pointer transition space-y-1.5 ${
+                          isCur ? 'ice-card border-2' : 'ice-surface-2 opacity-85'
+                        }`}
+                        style={isCur ? { borderColor: 'var(--app-ice)' } : undefined}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium shrink-0 ${
+                                segActMeta.badgeClass
+                              }`}
+                            >
+                              {segActMeta.title}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded-md text-[10px] app-ice-soft shrink-0">
+                              {segMoodLabel}
+                            </span>
+                            <span className="text-[11px] app-text-3 truncate">{seg.cue}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const resolvedMood = inferAsmrMood(
+                                seg,
+                                activePersona,
+                                activeStory.blendStyle
+                              );
+                              const profile = ASMR_MOOD_PROFILES[resolvedMood];
+                              setEditingSeg(seg);
+                              setSegEditText(seg.spokenText);
+                              setSegEditCue(seg.cue);
+                              setSegEditMood(resolvedMood);
+                              setSegEditToneDir(seg.toneInstruction || profile.instruction);
+                              setSegEditRate(seg.speechRate ?? profile.rateFactor);
+                            }}
+                            title="微调这句台词与语气"
+                            className="p-1 app-text-3 hover:opacity-100 shrink-0"
+                          >
+                            <IconEdit className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <p className="leading-5 break-words">{seg.spokenText}</p>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ================= UNIFIED PERSONA / STYLE / POOL CONFIG SHEET ================= */}
+      {showConfigSheet && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/45 flex items-end justify-center"
+          onClick={() => setShowConfigSheet(false)}
+        >
+          <div
+            className="w-full max-w-[430px] max-h-[84vh] overflow-y-auto no-scrollbar rounded-t-3xl sheet-surface p-5 space-y-4 text-xs"
+            style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 24px)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold">人设、融合风格与选题池</h3>
+                <p className="text-[11px] app-text-3 mt-0.5">
+                  {aiConfig.apiKey.trim()
+                    ? `大模型 ${aiConfig.model || '已连接'} · 逐幕自动情绪连贯`
+                    : '未接大模型（本地模板可用 · 接大模型效果更佳）'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowConfigSheet(false)}
+                className="w-7 h-7 rounded-full ice-card flex items-center justify-center app-text-2 shrink-0"
+              >
+                <IconX className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Persona Selector */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold">陪伴人设</span>
+                  <span className="px-1.5 py-0.5 rounded-md app-plum-soft text-[10px]">
+                    {TEASE_OPTIONS.find((x) => x.key === activePersona.teaseLevel)?.label || '轻撩'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowConfigSheet(false);
+                      openEditPersona(activePersona);
+                    }}
+                    className="px-2 py-1 rounded-lg ice-surface-2 app-text-2 inline-flex items-center gap-1"
+                  >
+                    <IconEdit className="w-3 h-3" />
+                    <span>编辑</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowConfigSheet(false);
+                      openNewPersona();
+                    }}
+                    className="px-2 py-1 rounded-lg app-ice-soft font-medium inline-flex items-center gap-0.5"
+                  >
+                    <IconPlus className="w-3 h-3" />
+                    <span>自定义</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {personas.map((p) => {
+                  const active = p.id === activePersona.id;
+                  const canDelete = Boolean(p.isCustom) && personas.length > 1;
+                  const delKey = `p_${p.id}`;
+                  const confirming = confirmKey === delKey;
+                  return (
+                    <div
+                      key={p.id}
+                      className={`inline-flex items-center rounded-full overflow-hidden transition ${
+                        active ? 'app-ink-bg font-medium' : 'ice-surface-2 app-text-2'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectPersona(p.id);
+                          setConfirmKey(null);
+                        }}
+                        className={`py-1.5 ${canDelete ? 'pl-2.5 pr-1' : 'px-3'}`}
+                      >
+                        {p.name}
+                      </button>
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => requestConfirm(delKey, () => onDeletePersona(p.id))}
+                          className={`pr-2 pl-1 py-1.5 text-[11px] ${
+                            confirming ? 'bg-red-500 text-white font-semibold' : 'opacity-70'
+                          }`}
+                        >
+                          {confirming ? '删?' : '×'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="p-2.5 rounded-xl ice-surface-2 space-y-1 text-[11px]">
+                {activePersona.voiceStyle && (
+                  <div className="app-ice truncate">声线：{activePersona.voiceStyle}</div>
+                )}
+                <div className="app-text-2 line-clamp-2">
+                  称呼「{activePersona.userNickname || '你'}」· {activePersona.personality}
+                </div>
+              </div>
+            </div>
+
+            {/* Blend Style Selector */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold">知识点融入方式</span>
+                <span className="app-ice">
+                  {settings.autoVoiceTone !== false ? '逐幕自动语气已开' : '固定柔和语气'}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {ASMR_BLEND_STYLES.map((st) => {
+                  const active = (settings.blendStyle || 'story_weave') === st.key;
+                  return (
+                    <button
+                      key={st.key}
+                      type="button"
+                      onClick={() => onUpdateSettings({ ...settings, blendStyle: st.key })}
+                      className={`py-2 px-1 rounded-xl text-[11px] font-medium transition text-center ${
+                        active ? 'app-ink-bg font-semibold' : 'ice-surface-2 app-text-2'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Card Pool & Advanced Actions */}
+            {partitionPool.length > 0 && (
+              <div className="p-3 rounded-2xl ice-surface-2 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold truncate">
+                      {scopeLabel}（已选 {selectedCardIds.length}/{partitionPool.length} 卡）
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const fresh = pickFreshMixedCards(partitionPool, settings, stories);
+                        setSelectedCardIds(fresh.map((c) => c.id));
+                      }}
+                      className="px-2 py-1 rounded-lg ice-card app-text inline-flex items-center gap-1"
+                    >
+                      <IconRefresh className="w-3 h-3" />
+                      <span>换一批</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowConfigSheet(false);
+                        setShowCardPicker(true);
+                      }}
+                      className="px-2.5 py-1 rounded-lg app-ice-soft font-semibold"
+                    >
+                      自选卡片
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => {
+                      setShowConfigSheet(false);
+                      handleGenerate(true);
+                    }}
+                    className="py-2 rounded-xl app-ink-bg font-semibold inline-flex items-center justify-center gap-1"
+                  >
+                    <IconSparkle className="w-3.5 h-3.5" />
+                    <span>打乱混搭新故事</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isGenerating || selectedCardIds.length === 0}
+                    onClick={() => {
+                      setShowConfigSheet(false);
+                      handleGenerate(false);
+                    }}
+                    className="py-2 rounded-xl app-ice-soft font-semibold"
+                  >
+                    按已选 {selectedCardIds.length} 卡生成
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowConfigSheet(false);
+                  setShowAsmrSettings(true);
+                }}
+                className="flex-1 py-2.5 rounded-xl ice-surface-2 font-medium inline-flex items-center justify-center gap-1.5"
+              >
+                <IconSliders className="w-3.5 h-3.5" />
+                <span>高级 ASMR 设置</span>
+              </button>
+              {!aiConfig.apiKey.trim() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowConfigSheet(false);
+                    onOpenAiConfig();
+                  }}
+                  className="px-3.5 py-2.5 rounded-xl app-ice-soft font-semibold shrink-0"
+                >
+                  配置大模型 API
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= SAVED STORIES SWITCHER SHEET ================= */}
+      {showStorySheet && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/45 flex items-end justify-center"
+          onClick={() => setShowStorySheet(false)}
+        >
+          <div
+            className="w-full max-w-[430px] max-h-[75vh] overflow-y-auto no-scrollbar rounded-t-3xl sheet-surface p-5 space-y-3 text-xs"
+            style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 24px)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">已保存的剧情（{stories.length} 篇）</h3>
+              <button
+                type="button"
+                onClick={() => setShowStorySheet(false)}
+                className="w-7 h-7 rounded-full ice-card flex items-center justify-center app-text-2"
+              >
+                <IconX className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {stories.map((st) => {
+                const active = activeStory?.id === st.id;
+                const sDelKey = `story_${st.id}`;
+                const confirming = confirmKey === sDelKey;
+                return (
+                  <div
+                    key={st.id}
+                    className={`p-2.5 rounded-2xl flex items-center justify-between gap-2 transition ${
+                      active ? 'app-ice-soft font-semibold' : 'ice-surface-2 app-text'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopStoryPlayback();
+                        setActiveStoryId(st.id);
+                        setConfirmKey(null);
+                        setShowStorySheet(false);
+                      }}
+                      className="flex-1 text-left min-w-0 truncate"
+                    >
+                      {st.title}（{st.segments.length} 段）
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        requestConfirm(sDelKey, () => {
+                          if (activeStory?.id === st.id) stopStoryPlayback();
+                          onDeleteStory(st.id);
+                        })
+                      }
+                      className={`px-2 py-1 rounded-lg text-[11px] shrink-0 inline-flex items-center gap-0.5 ${
+                        confirming ? 'bg-red-500 text-white font-semibold' : 'ice-card app-amber'
+                      }`}
+                    >
+                      <IconTrash className="w-3 h-3" />
+                      {confirming && <span>确认</span>}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= AMBIENT SOUND MIXER SHEET ================= */}
+      {showAmbientSheet && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/45 flex items-end justify-center"
+          onClick={() => setShowAmbientSheet(false)}
+        >
+          <div
+            className="w-full max-w-[430px] rounded-t-3xl sheet-surface p-5 space-y-4 text-xs"
+            style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 24px)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">环境白噪音底噪</h3>
+              <button
+                type="button"
+                onClick={() => setShowAmbientSheet(false)}
+                className="w-7 h-7 rounded-full ice-card flex items-center justify-center app-text-2"
+              >
+                <IconX className="w-3.5 h-3.5" />
+              </button>
             </div>
             <div className="grid grid-cols-4 gap-1.5">
               {AMBIENT_OPTIONS.map((opt) => {
@@ -1098,8 +1391,8 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
                       if (opt.key === 'off') ambientAudio.stop();
                       else if (isPlaying) ambientAudio.start(opt.key, ambientVol);
                     }}
-                    className={`py-1.5 rounded-xl text-[11px] font-medium transition ${
-                      act ? 'app-ink-bg' : 'ice-surface-2 app-text-2'
+                    className={`py-2 rounded-xl text-[11px] font-medium transition ${
+                      act ? 'app-ink-bg font-semibold' : 'ice-surface-2 app-text-2'
                     }`}
                   >
                     {opt.label}
@@ -1107,73 +1400,30 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
                 );
               })}
             </div>
-          </div>
-
-          {/* Full 3-Act Interactive Script Timeline (Tap to jump, Edit any line) */}
-          <div className="space-y-2 text-xs">
-            <div className="flex items-center justify-between px-0.5">
-              <span className="font-semibold app-text-2">
-                完整分幕台本（{segIndex + 1}/{activeStory.segments.length} · 点击任意幕跳转）
-              </span>
-            </div>
-            {activeStory.segments.map((seg, idx) => {
-              const isCur = idx === segIndex;
-              const segActMeta = getActDisplayMeta(seg.act, activeStory.blendStyle);
-              const segMoodKey = inferAsmrMood(seg, activePersona, activeStory.blendStyle);
-              const segMoodLabel = ASMR_MOOD_PROFILES[segMoodKey].label;
-              return (
-                <div
-                  key={seg.id}
-                  onClick={() => {
-                    if (isPlaying) playFromSegment(activeStory, idx, false);
-                    else setSegIndex(idx);
+            {ambientPreset !== 'off' && (
+              <div className="flex items-center justify-between gap-3 px-1">
+                <span className="app-text-2">底噪音压</span>
+                <input
+                  type="range"
+                  min={0.04}
+                  max={0.4}
+                  step={0.02}
+                  value={ambientVol}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    setAmbientVol(v);
+                    ambientAudio.setVolume(v);
                   }}
-                  className={`p-3 rounded-2xl cursor-pointer transition space-y-1.5 ${
-                    isCur ? 'ice-card border-2' : 'ice-surface-2 opacity-85'
-                  }`}
-                  style={isCur ? { borderColor: 'var(--app-ice)' } : undefined}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                      <span
-                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium shrink-0 ${
-                          segActMeta.badgeClass
-                        }`}
-                      >
-                        {segActMeta.title}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded-md text-[10px] app-ice-soft shrink-0">
-                        {segMoodLabel}
-                      </span>
-                      <span className="text-[11px] app-text-3 truncate">{seg.cue}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const resolvedMood = inferAsmrMood(seg, activePersona, activeStory.blendStyle);
-                        const profile = ASMR_MOOD_PROFILES[resolvedMood];
-                        setEditingSeg(seg);
-                        setSegEditText(seg.spokenText);
-                        setSegEditCue(seg.cue);
-                        setSegEditMood(resolvedMood);
-                        setSegEditToneDir(seg.toneInstruction || profile.instruction);
-                        setSegEditRate(seg.speechRate ?? profile.rateFactor);
-                      }}
-                      title="微调这句台词与语气"
-                      className="p-1 app-text-3 hover:opacity-100 shrink-0"
-                    >
-                      <IconEdit className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  <p className="leading-5 break-words">{seg.spokenText}</p>
-                </div>
-              );
-            })}
+                  className="flex-1 accent-current"
+                />
+                <span className="font-semibold w-9 text-right">
+                  {Math.round(ambientVol * 250)}%
+                </span>
+              </div>
+            )}
           </div>
         </div>
-        );
-      })()}
+      )}
 
       {/* ================= CARD PICKER SHEET (Select 1-6 keypoints) ================= */}
       {showCardPicker && (

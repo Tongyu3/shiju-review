@@ -32,19 +32,21 @@ import {
   IconArrowDown,
   IconArrowUp,
   IconCheck,
-  IconDrag,
+  IconChevronDown,
   IconEdit,
   IconExport,
-  IconEyeOff,
   IconMerge,
+  IconMoreHorizontal,
   IconNext,
   IconPlay,
   IconPlus,
   IconPrev,
+  IconSearch,
   IconSparkle,
   IconSpeaker,
   IconSplit,
   IconTrash,
+  IconX,
 } from './Icons';
 
 interface SegmentToken {
@@ -130,6 +132,13 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [showChapterPicker, setShowChapterPicker] = useState(false);
+  const [showToolbox, setShowToolbox] = useState(false);
+  const [showFilterSheet, setShowFilterSheet] = useState(false);
+  const [actionCard, setActionCard] = useState<{
+    card: StudyCard;
+    nextCard?: StudyCard;
+    index: number;
+  } | null>(null);
 
   // Batch multi-select mode for rapid cleanup / batch mastery
   const [batchMode, setBatchMode] = useState(false);
@@ -813,29 +822,18 @@ export const StudioView: React.FC<StudioViewProps> = ({
     );
   }
 
+  const masteredInDeck = sortedCards.filter((c) => c.mastered).length;
+  const hasActiveFilter =
+    filterMode !== 'all' || chapterFilter !== '全部章节' || Boolean(searchQuery.trim());
+
   return (
     <div className="flex-1 overflow-y-auto no-scrollbar px-4 pb-24 space-y-3">
-      {/* Header */}
+      {/* Compact Header: Deck Title + Focus CTA + Toolbox ··· */}
       <div className="flex items-center justify-between pt-2 gap-2">
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <h2 className="text-base font-semibold truncate">{deck.title}</h2>
-            <button
-              type="button"
-              onClick={() => {
-                setDeckEditTitle(deck.title);
-                setDeckEditSubjId(deck.subjectId);
-                setDeckEditSubcat(deck.subcategory || '默认');
-                setShowDeckEdit(true);
-              }}
-              title="重命名卡组或调整分类"
-              className="p-1 rounded-lg ice-surface-2 app-text-3 hover:opacity-90 shrink-0"
-            >
-              <IconEdit className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <p className="text-xs app-text-2">
-            {activeSubject.name} · {deck.subcategory} · 共 {sortedCards.length} 卡
+          <h2 className="text-[15px] font-semibold truncate">{deck.title}</h2>
+          <p className="text-[11px] app-text-2 truncate mt-0.5">
+            {activeSubject.name} · {deck.subcategory} · 已熟记 {masteredInDeck}/{sortedCards.length}
           </p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -843,14 +841,14 @@ export const StudioView: React.FC<StudioViewProps> = ({
             <button
               type="button"
               onClick={openOrResumeFocus}
-              className="px-2.5 py-1.5 rounded-xl app-ice-soft text-xs font-semibold flex items-center gap-1 shrink-0"
+              className="px-3 py-1.5 rounded-full app-ink-bg text-xs font-semibold flex items-center gap-1 shrink-0 active:scale-95 transition"
               title={
                 resumableFocus
                   ? `继续上次进度（第 ${resumableFocus.index + 1}/${resumableFocus.queueIds.length} 张）`
                   : '进入沉浸单卡专注背诵模式'
               }
             >
-              <IconSparkle className="w-3.5 h-3.5" />
+              <IconPlay className="w-3 h-3" />
               <span>
                 {resumableFocus
                   ? `续刷 ${resumableFocus.index + 1}/${resumableFocus.queueIds.length}`
@@ -860,170 +858,29 @@ export const StudioView: React.FC<StudioViewProps> = ({
           )}
           <button
             type="button"
-            onClick={() => setShowExport(true)}
-            className="px-2.5 py-1.5 rounded-xl app-ink-soft text-xs font-semibold flex items-center gap-1 shrink-0"
+            onClick={() => setShowToolbox(true)}
+            title="卡组工具箱（AI划词 / 多选 / 新增 / 导出）"
+            className="w-8 h-8 rounded-full ice-card flex items-center justify-center app-text-2 active:scale-95 transition shrink-0"
           >
-            <IconExport className="w-3.5 h-3.5" />
-            <span>导出</span>
+            <IconMoreHorizontal className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      {/* Inline Deck Search Bar */}
-      {sortedCards.length > 3 && (
-        <div className="relative">
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={`在《${deck.title}》中搜索关键词或批注...`}
-            className="w-full px-3 py-1.5 pr-7 rounded-xl ice-card text-xs focus:outline-none"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-xs app-text-3 px-1"
-            >
-              ×
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Quick Filters (Flex-Wrap: Zero Clipping) */}
-      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-        <button
-          type="button"
-          onClick={() => {
-            setFilterMode('all');
-            persistPrefs({ filterMode: 'all' });
-          }}
-          className={`px-2.5 py-1 rounded-full font-medium transition ${
-            filterMode === 'all' ? 'app-ink-bg' : 'ice-card app-text-2'
-          }`}
-        >
-          全部 ({sortedCards.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setFilterMode('unmastered');
-            persistPrefs({ filterMode: 'unmastered' });
-          }}
-          className={`px-2.5 py-1 rounded-full font-medium transition ${
-            filterMode === 'unmastered' ? 'app-ink-bg' : 'ice-card app-text-2'
-          }`}
-        >
-          未掌握
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setFilterMode('cloze');
-            persistPrefs({ filterMode: 'cloze' });
-          }}
-          className={`px-2.5 py-1 rounded-full font-medium transition ${
-            filterMode === 'cloze' ? 'app-ink-bg' : 'ice-card app-text-2'
-          }`}
-        >
-          含挖空
-        </button>
-        <button
-          type="button"
-          onClick={() => setShowChapterPicker(true)}
-          className={`px-2.5 py-1 rounded-full font-medium transition ${
-            chapterFilter !== '全部章节' ? 'app-ice-soft' : 'ice-card app-text-2'
-          }`}
-        >
-          {chapterFilter === '全部章节' ? '按章筛选' : chapterFilter.slice(0, 8)}
-        </button>
-        <button
-          type="button"
-          onClick={onOpenAddSubcat}
-          className="px-2.5 py-1 rounded-full ice-card border-dashed app-text-2 inline-flex items-center gap-1"
-        >
-          <IconPlus className="w-3 h-3" />
-          <span>子分类</span>
-        </button>
-        {filteredCards.length > 0 && (
-          <button
-            type="button"
-            onClick={() => {
-              setBatchMode((v) => !v);
-              setBatchSelectedIds([]);
-            }}
-            className={`px-2.5 py-1 rounded-full font-medium transition ${
-              batchMode ? 'app-amber-soft font-semibold' : 'ice-card app-text-2'
-            }`}
-          >
-            {batchMode ? '退出多选' : '多选'}
-          </button>
-        )}
-      </div>
-
-      {/* Batch Action Bar */}
-      {batchMode && (
-        <div className="px-3 py-2 rounded-2xl app-amber-soft flex items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                if (batchSelectedIds.length === filteredCards.length) {
-                  setBatchSelectedIds([]);
-                } else {
-                  setBatchSelectedIds(filteredCards.map((c) => c.id));
-                }
-              }}
-              className="px-2 py-1 rounded-lg ice-card font-medium"
-            >
-              {batchSelectedIds.length === filteredCards.length ? '取消全选' : '全选'}
-            </button>
-            <span className="font-semibold">已选 {batchSelectedIds.length} 张</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={batchSelectedIds.length === 0}
-              onClick={() => {
-                onBatchRateCards(batchSelectedIds, 'mastered');
-                setBatchSelectedIds([]);
-                setBatchMode(false);
-              }}
-              className="px-2.5 py-1 rounded-lg app-ice-soft font-semibold disabled:opacity-45"
-            >
-              全部记牢
-            </button>
-            <button
-              type="button"
-              disabled={batchSelectedIds.length === 0}
-              onClick={() => {
-                onBatchDeleteCards(batchSelectedIds);
-                setBatchSelectedIds([]);
-                setBatchMode(false);
-              }}
-              className="px-2.5 py-1 rounded-lg bg-red-500 text-white font-semibold disabled:opacity-45"
-            >
-              批量删除
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Cloze Difficulty Selector (全显 / 低 / 中 / 高) + AI Smart Keyword Highlight + Continuous Read */}
+      {/* SINGLE Unified Control Bar: Cloze Mini-Trough + Filter Popover + Continuous Read */}
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl ice-card text-xs">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <IconEyeOff className="w-3.5 h-3.5 app-amber shrink-0" />
-            <div className="inline-flex items-center p-0.5 rounded-full ice-surface-2 text-[11px]">
-              {(
-                [
-                  { key: 'off', label: '全显' },
-                  { key: 'low', label: '低' },
-                  { key: 'medium', label: '中' },
-                  { key: 'high', label: '高' },
-                ] as const
-              ).map((opt) => (
+        <div className="flex items-center gap-1.5 text-xs">
+          <div className="cat-trough flex-1" style={{ padding: '3px' }}>
+            {(
+              [
+                { key: 'off', label: '全显' },
+                { key: 'low', label: '低' },
+                { key: 'medium', label: '中' },
+                { key: 'high', label: '高' },
+              ] as const
+            ).map((opt) => {
+              const active = clozeDifficulty === opt.key;
+              return (
                 <button
                   key={opt.key}
                   type="button"
@@ -1032,40 +889,132 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     setRevealedKeys({});
                     persistPrefs({ clozeDifficulty: opt.key });
                   }}
-                  className={`px-2 py-0.5 rounded-full font-medium transition ${
-                    clozeDifficulty === opt.key ? 'app-ink-bg font-semibold' : 'app-text-2'
+                  className={`flex-1 py-1 rounded-full text-[11px] transition ${
+                    active ? 'font-semibold app-text' : 'font-medium app-text-2'
                   }`}
+                  style={
+                    active
+                      ? {
+                          background: 'var(--ceramic-pill-bg)',
+                          boxShadow: 'var(--ceramic-pill-shadow)',
+                        }
+                      : undefined
+                  }
                 >
                   {opt.label}
                 </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              disabled={isAiClozing}
-              onClick={() => {
-                if (!aiConfig.apiKey.trim()) {
-                  onOpenAiConfig();
-                  return;
-                }
-                runAiSmartCloze(filteredCards, true);
-              }}
-              className="px-2 py-0.5 rounded-full app-ice-soft text-[11px] font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-60"
-              title="调用大模型精准识别每张卡片的核心考点词组"
-            >
-              <IconSparkle className={`w-3 h-3 ${isAiClozing ? 'animate-spin' : ''}`} />
-              <span>{isAiClozing ? '划词中' : 'AI划词'}</span>
-            </button>
+              );
+            })}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowFilterSheet(true)}
+            className={`px-2.5 py-1.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1 shrink-0 transition ${
+              hasActiveFilter ? 'app-ice-soft font-semibold' : 'ice-card app-text-2'
+            }`}
+          >
+            <span>筛选</span>
+            {hasActiveFilter && (
+              <span
+                className="w-1.5 h-1.5 rounded-full"
+                style={{ background: 'var(--app-ice)' }}
+              />
+            )}
+            <IconChevronDown className="w-3 h-3" />
+          </button>
+
           <button
             type="button"
             onClick={() => onSpeakFiltered(filteredCards.map((c) => c.id))}
-            className="app-ice font-medium flex items-center gap-1 shrink-0"
+            className="px-2.5 py-1.5 rounded-full app-ice-soft text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 active:scale-95 transition"
           >
-            <IconPlay className="w-3.5 h-3.5" />
-            <span>连读 ({filteredCards.length})</span>
+            <IconPlay className="w-3 h-3" />
+            <span>连读</span>
           </button>
         </div>
+
+        {/* Active Filter Indicator Chip (Only appears when user narrowed down cards) */}
+        {hasActiveFilter && (
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl ice-surface-2 text-[11px]">
+            <span className="truncate app-text-2">
+              已筛选：
+              {filterMode === 'unmastered' ? '未掌握' : filterMode === 'cloze' ? '含挖空' : '全部'}
+              {chapterFilter !== '全部章节' ? ` · ${chapterFilter}` : ''}
+              {searchQuery.trim() ? ` · 「${searchQuery.trim()}」` : ''}（{filteredCards.length} 张）
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setFilterMode('all');
+                setChapterFilter('全部章节');
+                setSearchQuery('');
+                persistPrefs({ filterMode: 'all', chapterFilter: '全部章节' });
+              }}
+              className="app-ice font-semibold shrink-0"
+            >
+              重置
+            </button>
+          </div>
+        )}
+
+        {/* Batch Action Bar (Only visible when Multi-Select is toggled on from toolbox) */}
+        {batchMode && (
+          <div className="px-3 py-2 rounded-2xl app-amber-soft flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (batchSelectedIds.length === filteredCards.length) {
+                    setBatchSelectedIds([]);
+                  } else {
+                    setBatchSelectedIds(filteredCards.map((c) => c.id));
+                  }
+                }}
+                className="px-2 py-1 rounded-lg ice-card font-medium"
+              >
+                {batchSelectedIds.length === filteredCards.length ? '取消全选' : '全选'}
+              </button>
+              <span className="font-semibold">已选 {batchSelectedIds.length} 张</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={batchSelectedIds.length === 0}
+                onClick={() => {
+                  onBatchRateCards(batchSelectedIds, 'mastered');
+                  setBatchSelectedIds([]);
+                  setBatchMode(false);
+                }}
+                className="px-2.5 py-1 rounded-lg app-ice-soft font-semibold disabled:opacity-45"
+              >
+                全部记牢
+              </button>
+              <button
+                type="button"
+                disabled={batchSelectedIds.length === 0}
+                onClick={() => {
+                  onBatchDeleteCards(batchSelectedIds);
+                  setBatchSelectedIds([]);
+                  setBatchMode(false);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-red-500 text-white font-semibold disabled:opacity-45"
+              >
+                删除
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBatchMode(false);
+                  setBatchSelectedIds([]);
+                }}
+                className="px-2 py-1 rounded-lg ice-card app-text-2"
+              >
+                退出
+              </button>
+            </div>
+          </div>
+        )}
 
         {aiClozeStatus && (
           <div className="px-3 py-1.5 rounded-xl ice-surface-2 text-[11px] app-text-2 flex items-center justify-between gap-2">
@@ -1076,7 +1025,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 onClick={() => setAiClozeStatus(null)}
                 className="app-text-3 shrink-0"
               >
-                ×
+                <IconX className="w-3 h-3" />
               </button>
             )}
           </div>
@@ -1093,7 +1042,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 setSpeakingCardId(null);
                 setInlineAudioStatus(null);
               }}
-              className="px-1.5 py-0.5 rounded-md ice-card app-text-2 shrink-0"
+              className="px-2 py-0.5 rounded-md ice-card app-text-2 shrink-0"
             >
               {speakingCardId ? '停止' : '关闭'}
             </button>
@@ -1101,213 +1050,507 @@ export const StudioView: React.FC<StudioViewProps> = ({
         )}
       </div>
 
-      {/* Modular Sentence Cards */}
-      <div className="space-y-2.5">
+      {/* Ultra-Clean Modular Sentence Cards (ZERO inter-card merge bars, ONLY Speaker + ···) */}
+      <div className="space-y-3">
         {filteredCards.map((card, idx) => {
           const nextCard = filteredCards[idx + 1];
           const isBatchSelected = batchMode && batchSelectedIds.includes(card.id);
           return (
-            <React.Fragment key={card.id}>
-              <div
-                onPointerDown={(e) => {
-                  if (!batchMode) startStudioLongPress(e, card);
-                }}
-                onPointerMove={moveStudioLongPress}
-                onPointerUp={cancelStudioLongPress}
-                onPointerCancel={cancelStudioLongPress}
-                onPointerLeave={cancelStudioLongPress}
-                onClick={() => {
-                  if (!batchMode) return;
-                  setBatchSelectedIds((prev) =>
-                    prev.includes(card.id)
-                      ? prev.filter((id) => id !== card.id)
-                      : [...prev, card.id]
-                  );
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  if (!batchMode) openEditor(card);
-                }}
-                className={`ice-card stage-card rounded-2xl p-3.5 space-y-2.5 select-none transition ${
-                  batchMode ? 'cursor-pointer' : ''
-                } ${isBatchSelected ? 'ring-2 ring-current app-ice-soft' : ''}`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {batchMode ? (
-                      <span
-                        className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 ${
-                          isBatchSelected ? 'app-ink-bg' : 'border app-hairline text-transparent'
-                        }`}
-                      >
-                        <IconCheck className="w-2.5 h-2.5" />
-                      </span>
-                    ) : (
-                      <IconDrag className="w-3.5 h-3.5 app-text-3 shrink-0" />
-                    )}
-                    <span className="text-xs font-semibold app-ice shrink-0">
-                      #{String(idx + 1).padStart(2, '0')}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md text-[11px] app-ink-soft truncate">
-                      {card.chapterTitle || deck.subcategory}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2 app-text-3 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onMoveCard(card.id, -1)}
-                      title="上移"
-                      className="hover:opacity-75"
-                    >
-                      <IconArrowUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onMoveCard(card.id, 1)}
-                      title="下移"
-                      className="hover:opacity-75"
-                    >
-                      <IconArrowDown className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openSplitter(card);
-                      }}
-                      title="自定义位置拆分为两张小卡"
-                      className="hover:opacity-75"
-                    >
-                      <IconSplit className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditor(card)}
-                      title="编辑与挖空"
-                      className="hover:opacity-75"
-                    >
-                      <IconEdit className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleInlineSpeakCard(card);
-                      }}
-                      title={speakingCardId === card.id ? '停止朗读' : '直接朗读此句'}
-                      className={`hover:opacity-80 transition rounded-full p-1 -m-1 ${
-                        speakingCardId === card.id
-                          ? 'app-ink-bg animate-pulse'
-                          : 'app-ice'
+            <div
+              key={card.id}
+              onPointerDown={(e) => {
+                if (!batchMode) startStudioLongPress(e, card);
+              }}
+              onPointerMove={moveStudioLongPress}
+              onPointerUp={cancelStudioLongPress}
+              onPointerCancel={cancelStudioLongPress}
+              onPointerLeave={cancelStudioLongPress}
+              onClick={() => {
+                if (!batchMode) return;
+                setBatchSelectedIds((prev) =>
+                  prev.includes(card.id)
+                    ? prev.filter((id) => id !== card.id)
+                    : [...prev, card.id]
+                );
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                if (!batchMode) openEditor(card);
+              }}
+              className={`ice-card stage-card rounded-2xl p-4 space-y-3 select-none transition ${
+                batchMode ? 'cursor-pointer' : ''
+              } ${isBatchSelected ? 'ring-2 ring-current app-ice-soft' : ''}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {batchMode && (
+                    <span
+                      className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 ${
+                        isBatchSelected ? 'app-ink-bg' : 'border app-hairline text-transparent'
                       }`}
                     >
-                      <IconSpeaker className="w-4 h-4" />
-                    </button>
-                  </div>
+                      <IconCheck className="w-2.5 h-2.5" />
+                    </span>
+                  )}
+                  <span className="text-[11px] font-semibold app-text-3 shrink-0">
+                    #{String(idx + 1).padStart(2, '0')}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10.5px] font-medium app-ice-soft truncate">
+                    {card.chapterTitle || deck.subcategory}
+                  </span>
+                  {(card.practiceCount || 0) > 0 && (
+                    <span className="text-[10px] app-text-3 shrink-0">
+                      已练{card.practiceCount}次
+                    </span>
+                  )}
                 </div>
 
-                <p className="text-[13px] leading-6 break-words">{renderClozeText(card)}</p>
-
-                <div className="pt-1.5 border-t app-hairline flex items-center justify-between gap-2 text-xs">
-                  <div className="min-w-0 flex items-center gap-1.5">
-                    {(card.practiceCount || 0) > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-md ice-surface-2 text-[10px] app-text-2 shrink-0">
-                        已练{card.practiceCount}次
-                      </span>
-                    )}
-                    <span className="app-text-3 truncate text-[11px]">
-                      {card.note ? `批注：${card.note}` : '点挖空核对自动记次'}
-                    </span>
-                  </div>
-                  <div
-                    className="flex items-center gap-1 shrink-0"
+                {/* ONLY 2 Clean Circular Actions: Speaker + More */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
                     onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleInlineSpeakCard(card);
+                    }}
+                    title={speakingCardId === card.id ? '停止朗读' : '朗读此句'}
+                    className={`w-7 h-7 rounded-full flex items-center justify-center transition ${
+                      speakingCardId === card.id
+                        ? 'app-ink-bg animate-pulse'
+                        : 'ice-surface-2 app-text-2 hover:opacity-85'
+                    }`}
                   >
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRateCard(card.id, 'forgot');
-                      }}
-                      className={`px-1.5 py-0.5 rounded-md text-[11px] font-medium transition ${
-                        !card.mastered && card.lastRating === 'forgot'
-                          ? 'bg-red-500/15 text-red-500 font-semibold'
-                          : 'ice-surface-2 app-text-3'
-                      }`}
-                    >
-                      忘了
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRateCard(card.id, 'fuzzy');
-                      }}
-                      className={`px-1.5 py-0.5 rounded-md text-[11px] font-medium transition ${
-                        !card.mastered && card.lastRating === 'fuzzy'
-                          ? 'app-amber-soft font-semibold'
-                          : 'ice-surface-2 app-text-3'
-                      }`}
-                    >
-                      模糊
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRateCard(card.id, 'mastered');
-                      }}
-                      title={
-                        card.mastered
-                          ? `已熟记（第 ${card.reviewStage + 1} 阶段），再次点击可巩固并推进下一周期`
-                          : '标记记牢，进入艾宾浩斯抗遗忘周期'
-                      }
-                      className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition ${
-                        card.mastered ? 'app-ice-soft font-semibold' : 'ice-surface-2 app-text-2'
-                      }`}
-                    >
-                      {card.mastered
-                        ? card.nextReviewAt <= Date.now()
-                          ? '再巩固 ✓'
-                          : `记牢·${ebbinghausIntervals[Math.min(card.reviewStage, Math.max(0, ebbinghausIntervals.length - 1))] || 1}天`
-                        : '记牢'}
-                    </button>
-                  </div>
+                    <IconSpeaker className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActionCard({ card, nextCard, index: idx });
+                    }}
+                    title="拆分 / 合并 / 编辑 / 排序"
+                    className="w-7 h-7 rounded-full ice-surface-2 flex items-center justify-center app-text-2 hover:opacity-85 transition"
+                  >
+                    <IconMoreHorizontal className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
 
-              {/* Merge Connector between adjacent cards */}
-              {nextCard && filterMode === 'all' && chapterFilter === '全部章节' && (
-                <div className="flex items-center justify-center -my-1">
-                  <button
-                    type="button"
-                    onClick={() => onMergeCards(card.id, nextCard.id)}
-                    className="px-2.5 py-0.5 rounded-full ice-surface-2 text-[11px] app-text-3 inline-flex items-center gap-1 hover:opacity-85 transition"
-                  >
-                    <IconMerge className="w-3 h-3" />
-                    <span>合并为同一张卡</span>
-                  </button>
-                </div>
+              <p className="text-[13.5px] leading-7 break-words">{renderClozeText(card)}</p>
+
+              {card.note && (
+                <div className="text-[11px] app-text-3 truncate">批注：{card.note}</div>
               )}
-            </React.Fragment>
+
+              {/* Clean 3-Level Recall Feedback Row */}
+              <div
+                className="grid grid-cols-3 gap-1.5 pt-1"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRateCard(card.id, 'forgot');
+                  }}
+                  className={`py-1.5 rounded-xl text-[11px] font-medium transition ${
+                    !card.mastered && card.lastRating === 'forgot'
+                      ? 'app-amber-soft font-semibold'
+                      : 'ice-surface-2 app-text-2'
+                  }`}
+                >
+                  忘了 · 重练
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRateCard(card.id, 'fuzzy');
+                  }}
+                  className={`py-1.5 rounded-xl text-[11px] font-medium transition ${
+                    !card.mastered && card.lastRating === 'fuzzy'
+                      ? 'app-amber-soft font-semibold'
+                      : 'ice-surface-2 app-text-2'
+                  }`}
+                >
+                  模糊
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRateCard(card.id, 'mastered');
+                  }}
+                  title={
+                    card.mastered
+                      ? `已熟记（第 ${card.reviewStage + 1} 阶段），再次点击可巩固并推进下一周期`
+                      : '标记记牢，进入艾宾浩斯抗遗忘周期'
+                  }
+                  className={`py-1.5 rounded-xl text-[11px] font-medium transition ${
+                    card.mastered ? 'app-ice-soft font-semibold' : 'ice-surface-2 app-text-2'
+                  }`}
+                >
+                  {card.mastered
+                    ? card.nextReviewAt <= Date.now()
+                      ? '再巩固'
+                      : `记牢 · ${ebbinghausIntervals[Math.min(card.reviewStage, Math.max(0, ebbinghausIntervals.length - 1))] || 1}天`
+                    : '记牢'}
+                </button>
+              </div>
+            </div>
           );
         })}
 
-        <button
-          type="button"
-          onClick={() => {
-            setNewChapter(chapters[0] || '第一章 · 自定义补充');
-            setShowNewModal(true);
-          }}
-          className="w-full py-2.5 rounded-2xl border border-dashed app-hairline text-xs app-text-2 hover:opacity-85 transition flex items-center justify-center gap-1.5"
-        >
-          <IconPlus className="w-3.5 h-3.5" />
-          <span>手动新增小卡片</span>
-        </button>
+        {filteredCards.length === 0 && (
+          <div className="ice-card rounded-2xl p-6 text-center text-xs app-text-2 space-y-2">
+            <div>当前筛选条件下暂无匹配卡片</div>
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFilterMode('all');
+                  setChapterFilter('全部章节');
+                  setSearchQuery('');
+                  persistPrefs({ filterMode: 'all', chapterFilter: '全部章节' });
+                }}
+                className="px-3 py-1.5 rounded-xl app-ice-soft font-semibold"
+              >
+                清除筛选条件
+              </button>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* ================= DECK TOOLBOX SHEET (Top ···) ================= */}
+      {showToolbox && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/45 flex items-end justify-center"
+          onClick={() => setShowToolbox(false)}
+        >
+          <div
+            className="w-full max-w-[430px] rounded-t-3xl sheet-surface p-5 space-y-4 text-xs"
+            style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 24px)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">卡组工具箱</h3>
+              <button
+                type="button"
+                onClick={() => setShowToolbox(false)}
+                className="w-7 h-7 rounded-full ice-card flex items-center justify-center app-text-2"
+              >
+                <IconX className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={isAiClozing}
+                onClick={() => {
+                  setShowToolbox(false);
+                  if (!aiConfig.apiKey.trim()) {
+                    onOpenAiConfig();
+                    return;
+                  }
+                  runAiSmartCloze(filteredCards, true);
+                }}
+                className="p-3 rounded-2xl ice-card flex items-center justify-center gap-2 font-medium active:scale-[0.98] transition"
+              >
+                <IconSparkle className={`w-4 h-4 app-ice ${isAiClozing ? 'animate-spin' : ''}`} />
+                <span>{isAiClozing ? 'AI划词中...' : 'AI 智能划词'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowToolbox(false);
+                  setBatchMode((v) => !v);
+                  setBatchSelectedIds([]);
+                }}
+                className="p-3 rounded-2xl ice-card flex items-center justify-center gap-2 font-medium active:scale-[0.98] transition"
+              >
+                <IconCheck className="w-4 h-4 app-ice" />
+                <span>{batchMode ? '退出多选' : '多选批量管理'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowToolbox(false);
+                  setNewChapter(chapters[0] || '第一章 · 自定义补充');
+                  setShowNewModal(true);
+                }}
+                className="p-3 rounded-2xl ice-card flex items-center justify-center gap-2 font-medium active:scale-[0.98] transition"
+              >
+                <IconPlus className="w-4 h-4 app-ice" />
+                <span>手动新增卡片</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowToolbox(false);
+                  setShowExport(true);
+                }}
+                className="p-3 rounded-2xl ice-card flex items-center justify-center gap-2 font-medium active:scale-[0.98] transition"
+              >
+                <IconExport className="w-4 h-4 app-ice" />
+                <span>导出 Word / PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowToolbox(false);
+                  setDeckEditTitle(deck.title);
+                  setDeckEditSubjId(deck.subjectId);
+                  setDeckEditSubcat(deck.subcategory || '默认');
+                  setShowDeckEdit(true);
+                }}
+                className="p-3 rounded-2xl ice-card flex items-center justify-center gap-2 font-medium active:scale-[0.98] transition"
+              >
+                <IconEdit className="w-4 h-4 app-text-2" />
+                <span>重命名 / 改分类</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowToolbox(false);
+                  onOpenAddSubcat();
+                }}
+                className="p-3 rounded-2xl ice-card flex items-center justify-center gap-2 font-medium active:scale-[0.98] transition"
+              >
+                <IconPlus className="w-4 h-4 app-text-2" />
+                <span>新建子分类</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= FILTER & SEARCH SHEET ================= */}
+      {showFilterSheet && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/45 flex items-end justify-center"
+          onClick={() => setShowFilterSheet(false)}
+        >
+          <div
+            className="w-full max-w-[430px] max-h-[78vh] overflow-y-auto no-scrollbar rounded-t-3xl sheet-surface p-5 space-y-4 text-xs"
+            style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 24px)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">筛选与卡内搜索</h3>
+              <button
+                type="button"
+                onClick={() => setShowFilterSheet(false)}
+                className="px-2.5 py-1 rounded-full app-ice-soft text-[11px] font-semibold"
+              >
+                完成
+              </button>
+            </div>
+
+            {/* Card search inside sheet */}
+            <div className="flex items-center gap-2 px-3 py-2 rounded-2xl ice-surface-2">
+              <IconSearch className="w-3.5 h-3.5 app-text-3 shrink-0" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={`在《${deck.title}》中搜索句子、批注或章节...`}
+                className="flex-1 bg-transparent text-xs focus:outline-none min-w-0"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="app-text-3 p-0.5"
+                >
+                  <IconX className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Status Filter */}
+            <div className="space-y-2">
+              <div className="text-[11px] app-text-3">卡片状态</div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { key: 'all', label: `全部 (${sortedCards.length})` },
+                    {
+                      key: 'unmastered',
+                      label: `未掌握 (${sortedCards.length - masteredInDeck})`,
+                    },
+                    { key: 'cloze', label: '含挖空' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => {
+                      setFilterMode(item.key);
+                      persistPrefs({ filterMode: item.key });
+                    }}
+                    className={`px-3 py-1.5 rounded-full font-medium transition ${
+                      filterMode === item.key ? 'app-ink-bg' : 'ice-surface-2 app-text-2'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Chapter Filter */}
+            {chapters.length > 1 && (
+              <div className="space-y-2">
+                <div className="text-[11px] app-text-3">按章节筛选</div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChapterFilter('全部章节');
+                      persistPrefs({ chapterFilter: '全部章节' });
+                    }}
+                    className={`px-3 py-1.5 rounded-full font-medium transition ${
+                      chapterFilter === '全部章节' ? 'app-ice-soft font-semibold' : 'ice-surface-2 app-text-2'
+                    }`}
+                  >
+                    全部章节
+                  </button>
+                  {chapters.map((ch) => (
+                    <button
+                      key={ch}
+                      type="button"
+                      onClick={() => {
+                        setChapterFilter(ch);
+                        persistPrefs({ chapterFilter: ch });
+                      }}
+                      className={`px-3 py-1.5 rounded-full font-medium transition max-w-full truncate ${
+                        chapterFilter === ch ? 'app-ice-soft font-semibold' : 'ice-surface-2 app-text-2'
+                      }`}
+                    >
+                      {ch}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================= CARD ACTION SHEET (Card ···) ================= */}
+      {actionCard && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/45 flex items-end justify-center"
+          onClick={() => setActionCard(null)}
+        >
+          <div
+            className="w-full max-w-[430px] rounded-t-3xl sheet-surface p-5 space-y-4 text-xs"
+            style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 24px)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold">
+                  卡片操作 · #{String(actionCard.index + 1).padStart(2, '0')}
+                </h3>
+                <p className="text-[11px] app-text-3 truncate mt-0.5">{actionCard.card.text}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActionCard(null)}
+                className="w-7 h-7 rounded-full ice-card flex items-center justify-center app-text-2 shrink-0"
+              >
+                <IconX className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionCard.card;
+                  setActionCard(null);
+                  openSplitter(target);
+                }}
+                className="p-3 rounded-2xl ice-card flex items-center justify-center gap-2 font-medium active:scale-[0.98] transition"
+              >
+                <IconSplit className="w-4 h-4 app-ice" />
+                <span>点字智能拆分</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!actionCard.nextCard}
+                onClick={() => {
+                  if (!actionCard.nextCard) return;
+                  const firstId = actionCard.card.id;
+                  const secondId = actionCard.nextCard.id;
+                  setActionCard(null);
+                  onMergeCards(firstId, secondId);
+                }}
+                className="p-3 rounded-2xl ice-card flex items-center justify-center gap-2 font-medium disabled:opacity-40 active:scale-[0.98] transition"
+              >
+                <IconMerge className="w-4 h-4 app-ice" />
+                <span>与下一张合并</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionCard.card;
+                  setActionCard(null);
+                  openEditor(target);
+                }}
+                className="p-3 rounded-2xl ice-card flex items-center justify-center gap-2 font-medium active:scale-[0.98] transition"
+              >
+                <IconEdit className="w-4 h-4 app-text-2" />
+                <span>编辑内容与挖空</span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onMoveCard(actionCard.card.id, -1);
+                    setActionCard(null);
+                  }}
+                  className="p-3 rounded-2xl ice-card flex items-center justify-center gap-1 font-medium active:scale-[0.98] transition"
+                >
+                  <IconArrowUp className="w-3.5 h-3.5" />
+                  <span>上移</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onMoveCard(actionCard.card.id, 1);
+                    setActionCard(null);
+                  }}
+                  className="p-3 rounded-2xl ice-card flex items-center justify-center gap-1 font-medium active:scale-[0.98] transition"
+                >
+                  <IconArrowDown className="w-3.5 h-3.5" />
+                  <span>下移</span>
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const id = actionCard.card.id;
+                setActionCard(null);
+                onDeleteCard(id);
+              }}
+              className="w-full py-2.5 rounded-2xl ice-surface-2 app-amber font-semibold inline-flex items-center justify-center gap-1.5"
+            >
+              <IconTrash className="w-3.5 h-3.5" />
+              <span>删除此卡片</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Chapter Filter Sheet */}
       {showChapterPicker && (

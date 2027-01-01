@@ -12,13 +12,17 @@ import {
   IconArrowRight,
   IconCheck,
   IconChevronDown,
+  IconClipboard,
   IconDoc,
   IconEdit,
   IconMenuList,
   IconPlus,
   IconSliders,
+  IconSparkle,
   IconSplit,
   IconTrash,
+  IconUpload,
+  IconX,
 } from './Icons';
 
 export const ANALYZING_SUBCAT_KEY = '__analyzing__';
@@ -110,6 +114,8 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
 
   const [activeChapterId, setActiveChapterId] = useState<string>('');
   const [showAllChapters, setShowAllChapters] = useState(false);
+  const [showDocSheet, setShowDocSheet] = useState(false);
+  const [showAiSheet, setShowAiSheet] = useState(false);
   const [showPasteModal, setShowPasteModal] = useState(false);
   const [pasteTitle, setPasteTitle] = useState('');
   const [pasteBody, setPasteBody] = useState('');
@@ -286,113 +292,99 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
         }}
       />
 
-      {/* Clean Header: Subject Space + Dedicated Local/AI Pill Switch */}
-      <div className="flex items-center justify-between pt-2 gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <h2 className="text-base font-semibold shrink-0">章节拆句</h2>
+      {/* ROW 1: Unified Document Selector Capsule + 3 Minimal Action Icons (Replaces 5 old header rows!) */}
+      <div className="pt-2">
+        <div className="rounded-2xl px-2.5 py-2 ice-card flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={onOpenAllCats}
-            className="px-2.5 py-0.5 rounded-full text-xs font-medium app-ice-soft inline-flex items-center gap-1 shrink-0"
+            onClick={() => setShowDocSheet(true)}
+            className="flex items-center gap-2.5 min-w-0 flex-1 text-left active:opacity-80 transition"
           >
-            <span>{activeSubject.name}</span>
-            <IconChevronDown className="w-3 h-3" />
-          </button>
-        </div>
-
-        {/* Dedicated Clean Mode Switch */}
-        <div className="inline-flex items-center p-0.5 rounded-full ice-surface-2 border app-hairline text-[11px] font-medium shrink-0">
-          <button
-            type="button"
-            onClick={() => onSetAiMode(false)}
-            className={`px-2.5 py-1 rounded-full transition ${
-              !aiConfig.enabled ? 'ice-card app-text font-semibold' : 'app-text-2'
-            }`}
-          >
-            本地拆句
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onSetAiMode(true);
-              if (!aiConfig.apiKey.trim()) onOpenAiConfig();
-            }}
-            className={`px-2.5 py-1 rounded-full transition ${
-              aiConfig.enabled ? 'ice-card app-ice font-semibold' : 'app-text-2'
-            }`}
-          >
-            AI提炼
-          </button>
-        </div>
-      </div>
-
-      {/* Explicit Prominent LLM API Interface Bar */}
-      <div className="flex items-center justify-between px-3 py-2 rounded-xl ice-card text-xs">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className="w-2 h-2 rounded-full shrink-0"
-            style={{
-              background: aiConfig.apiKey.trim() ? '#4CAF50' : 'var(--app-amber)',
-            }}
-          />
-          <span className="truncate app-text-2">
-            {aiConfig.apiKey.trim()
-              ? `大模型已连接 · ${aiConfig.model || '点击检测模型'}`
-              : '未配置大模型 API（当前使用本地规则拆句）'}
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={onOpenAiConfig}
-          className="px-2.5 py-1 rounded-lg app-ice-soft font-medium inline-flex items-center gap-1 shrink-0"
-        >
-          <IconSliders className="w-3 h-3" />
-          <span>大模型 API</span>
-        </button>
-      </div>
-
-      {/* Document Bar & Upload Triggers */}
-      <div className="rounded-2xl px-3 py-2.5 ice-card flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-xl app-ice-soft flex items-center justify-center shrink-0">
-            {isParsing ? (
-              <span className="w-4 h-4 rounded-full border-2 border-current border-t-transparent animate-spin" />
-            ) : (
-              <IconDoc className="w-4 h-4" />
-            )}
-          </div>
-          <div className="min-w-0">
-            <div className="text-xs font-semibold truncate">
-              {isParsing
-                ? `正在分析：${scopedTasks.find((t) => t.status === 'analyzing')?.fileName || '文档'}`
-                : activeDoc?.fileName || '尚未导入文档'}
+            <div className="w-8 h-8 rounded-xl app-ice-soft flex items-center justify-center shrink-0">
+              {isParsing ? (
+                <span className="w-4 h-4 rounded-full border-2 border-current border-t-transparent animate-spin" />
+              ) : (
+                <IconDoc className="w-4 h-4" />
+              )}
             </div>
-            <div className="text-xs app-text-3 truncate">
-              {isParsing
-                ? scopedTasks.find((t) => t.status === 'analyzing')?.stage || '正在解析纯文本并自动分章...'
-                : activeDoc
-                ? `已选 ${totalSelected} 张小卡 · 共 ${chapters.length} 章`
-                : '支持 PDF / Word / PPT / TXT（过滤图解与公式）'}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1 min-w-0">
+                <span className="text-xs font-semibold truncate">
+                  {isParsing
+                    ? `正在分析：${scopedTasks.find((t) => t.status === 'analyzing')?.fileName || '文档'}`
+                    : activeDoc?.fileName || '尚未导入文档'}
+                </span>
+                <IconChevronDown className="w-3 h-3 app-text-3 shrink-0" />
+              </div>
+              <div className="text-[11px] app-text-3 truncate mt-0.5">
+                {activeSubject.name} ·{' '}
+                {activeSubcategory === ANALYZING_SUBCAT_KEY ? '分析中' : activeSubcategory}
+                {scopedDocs.length > 0 ? ` · ${scopedDocs.length} 份文档` : ''} ·{' '}
+                {aiConfig.enabled
+                  ? aiConfig.apiKey.trim()
+                    ? 'AI精炼已开'
+                    : 'AI待配置'
+                  : '本地拆句'}
+              </div>
             </div>
+          </button>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="上传 PDF / Word / PPT / TXT"
+              className="w-8 h-8 rounded-full ice-surface-2 flex items-center justify-center app-text-2 hover:opacity-85 active:scale-95 transition"
+            >
+              <IconUpload className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPasteModal(true)}
+              title="粘贴文本拆句"
+              className="w-8 h-8 rounded-full ice-surface-2 flex items-center justify-center app-text-2 hover:opacity-85 active:scale-95 transition"
+            >
+              <IconClipboard className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAiSheet(true)}
+              title="切换本地拆句 / AI 提炼与大模型配置"
+              className={`w-8 h-8 rounded-full flex items-center justify-center active:scale-95 transition ${
+                aiConfig.enabled ? 'app-ice-soft' : 'ice-surface-2 app-text-2'
+              }`}
+            >
+              <IconSparkle className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+      </div>
+
+      {/* Live Analyzing Task Pill (Only appears while tasks exist) */}
+      {scopedTasks.length > 0 && (
+        <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl app-amber-soft text-xs">
           <button
             type="button"
-            onClick={() => setShowPasteModal(true)}
-            className="text-xs app-text-2 font-medium px-2 py-1 rounded-lg ice-surface-2"
+            onClick={() =>
+              onSelectSubcategory(
+                isAnalyzingView ? '全部' : ANALYZING_SUBCAT_KEY
+              )
+            }
+            className="flex items-center gap-2 min-w-0 flex-1 text-left font-medium"
           >
-            粘贴
-          </button>
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="text-xs app-ink font-medium px-2.5 py-1 rounded-lg app-ink-soft"
-          >
-            {activeDoc ? '上传' : '选文件'}
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                isParsing ? 'animate-pulse bg-emerald-400' : 'bg-amber-500'
+              }`}
+            />
+            <span className="truncate">
+              {isAnalyzingView
+                ? `正在查看 ${scopedTasks.length} 项分析任务（点击返回文档）`
+                : `有 ${scopedTasks.length} 项文档分析记录（点击查看进度）`}
+            </span>
           </button>
         </div>
-      </div>
+      )}
 
       {parseError && (
         <div className="px-3 py-2 rounded-xl app-amber-soft text-xs flex items-center justify-between gap-2">
@@ -412,133 +404,6 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
           </button>
         </div>
       )}
-
-      {/* Uploaded Documents Switcher with Inline Delete Button (Always visible when >= 1 doc) */}
-      {scopedDocs.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 text-xs">
-          {scopedDocs.map((doc) => {
-            const isSelected = activeDoc?.id === doc.id && !isAnalyzingView;
-            const delKey = `doc_${doc.id}`;
-            const confirming = confirmDeleteKey === delKey;
-            return (
-              <div
-                key={doc.id}
-                className={`inline-flex items-center rounded-xl overflow-hidden max-w-full transition ${
-                  isSelected ? 'app-ink-bg font-medium' : 'ice-card app-text-2'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (activeSubcategory === ANALYZING_SUBCAT_KEY) {
-                      onSelectSubcategory('全部');
-                    }
-                    setSelectedDocId(doc.id);
-                    setActiveChapterId(doc.chapters[0]?.id || '');
-                    setConfirmDeleteKey(null);
-                  }}
-                  className="pl-2.5 pr-1.5 py-1.5 truncate max-w-[170px] text-left"
-                >
-                  {doc.fileName}
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    requestInlineDelete(delKey, () => {
-                      onDeleteDocument(doc.id);
-                      if (selectedDocId === doc.id) {
-                        setSelectedDocId('');
-                        setActiveChapterId('');
-                      }
-                    });
-                  }}
-                  title="删除此已上传资料"
-                  className={`px-2 py-1.5 text-[11px] shrink-0 transition ${
-                    confirming
-                      ? 'bg-red-500 text-white font-semibold'
-                      : 'opacity-70 hover:opacity-100'
-                  }`}
-                >
-                  {confirming ? '删?' : '×'}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Subcategories Strip (+ Auto "正在分析" Category + Inline Delete for Custom Subcategories) */}
-      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-        {scopedTasks.length > 0 && (
-          <button
-            type="button"
-            onClick={() => onSelectSubcategory(ANALYZING_SUBCAT_KEY)}
-            className={`px-2.5 py-1 rounded-full font-semibold inline-flex items-center gap-1.5 transition ${
-              activeSubcategory === ANALYZING_SUBCAT_KEY
-                ? 'app-ink-bg shadow-sm'
-                : 'app-amber-soft'
-            }`}
-          >
-            <span
-              className={`w-2 h-2 rounded-full ${
-                isParsing ? 'animate-pulse bg-emerald-400' : 'bg-amber-500'
-              }`}
-            />
-            <span>正在分析 ({scopedTasks.length})</span>
-          </button>
-        )}
-
-        {activeSubject.subcategories.map((sc) => {
-          const active = sc === activeSubcategory;
-          const canDelete = sc !== '全部';
-          const delKey = `subcat_${activeSubject.id}_${sc}`;
-          const confirming = confirmDeleteKey === delKey;
-          return (
-            <div
-              key={sc}
-              className={`inline-flex items-center rounded-full overflow-hidden transition ${
-                active ? 'app-ice-soft font-medium' : 'ice-card app-text-2'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectSubcategory(sc);
-                  setConfirmDeleteKey(null);
-                }}
-                className={`py-1 ${canDelete && active ? 'pl-2.5 pr-1' : 'px-2.5'}`}
-              >
-                {sc}
-              </button>
-              {canDelete && active && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    requestInlineDelete(delKey, () => onDeleteSubcategory(activeSubject.id, sc));
-                  }}
-                  title={`删除分类「${sc}」`}
-                  className={`pr-2 pl-1 py-1 text-[11px] transition ${
-                    confirming ? 'bg-red-500 text-white font-semibold' : 'opacity-75 hover:opacity-100'
-                  }`}
-                >
-                  {confirming ? '删?' : '×'}
-                </button>
-              )}
-            </div>
-          );
-        })}
-
-        <button
-          type="button"
-          onClick={onOpenAddSubcat}
-          className="px-2.5 py-1 rounded-full ice-card border-dashed app-text-2 inline-flex items-center gap-1"
-        >
-          <IconPlus className="w-3 h-3" />
-          <span>子分类</span>
-        </button>
-      </div>
 
       {/* ================= ANALYZING VIEW ("正在分析" Category) ================= */}
       {isAnalyzingView ? (
@@ -636,22 +501,21 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             </div>
           )}
 
-          {/* Chapter Title + Long-Press Hint + Quick Select All */}
+          {/* Compact Meta Row: Selection count + Long-press hint + Quick Select All */}
           {activeDoc && activeChapter && (
-            <div className="flex items-center justify-between px-0.5 text-xs gap-2">
-              <div className="min-w-0">
-                <div className="font-medium app-text-2 truncate">{activeChapter.fullTitle}</div>
-                <div className="text-[11px] app-text-3">点按勾选 · 长按小卡可编辑、拆分或删除</div>
-              </div>
+            <div className="flex items-center justify-between px-1 text-[11px] gap-2">
+              <span className="app-text-2 truncate">
+                长按卡片编辑/拆分 · 已选 <b className="app-ice">{totalSelected}</b> 句
+              </span>
               <button
                 type="button"
                 onClick={() => {
                   const allSel = activeChapter.sentences.every((s) => s.selected);
                   onSelectAllInChapter(activeDoc.id, activeChapter.id, !allSel);
                 }}
-                className="app-ice font-medium shrink-0"
+                className="app-ice font-semibold shrink-0"
               >
-                {activeChapter.sentences.every((s) => s.selected) ? '取消全选' : '全选本章'}
+                {activeChapter.sentences.every((s) => s.selected) ? '取消本章' : '本章全选'}
               </button>
             </div>
           )}
@@ -743,6 +607,262 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             </button>
           )}
         </>
+      )}
+
+      {/* ================= DOCUMENT & SUBCATEGORY SWITCHER SHEET ================= */}
+      {showDocSheet && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/45 flex items-end justify-center"
+          onClick={() => setShowDocSheet(false)}
+        >
+          <div
+            className="w-full max-w-[430px] max-h-[80vh] overflow-y-auto no-scrollbar rounded-t-3xl sheet-surface p-5 space-y-4 text-xs"
+            style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 24px)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold">切换文档与分类</h3>
+                <p className="text-[11px] app-text-3 mt-0.5">当前学科：{activeSubject.name}</p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDocSheet(false);
+                    onOpenAllCats();
+                  }}
+                  className="px-2.5 py-1 rounded-full app-ice-soft text-[11px] font-medium"
+                >
+                  切换学科
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDocSheet(false)}
+                  className="w-7 h-7 rounded-full ice-card flex items-center justify-center app-text-2"
+                >
+                  <IconX className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Subcategories inside sheet */}
+            <div className="space-y-2">
+              <div className="text-[11px] app-text-3">归属子分类</div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {scopedTasks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectSubcategory(ANALYZING_SUBCAT_KEY);
+                      setShowDocSheet(false);
+                    }}
+                    className={`px-2.5 py-1 rounded-full font-medium inline-flex items-center gap-1.5 ${
+                      activeSubcategory === ANALYZING_SUBCAT_KEY ? 'app-ink-bg' : 'app-amber-soft'
+                    }`}
+                  >
+                    <span>正在分析 ({scopedTasks.length})</span>
+                  </button>
+                )}
+                {activeSubject.subcategories.map((sc) => {
+                  const active = sc === activeSubcategory;
+                  const canDelete = sc !== '全部';
+                  const delKey = `subcat_${activeSubject.id}_${sc}`;
+                  const confirming = confirmDeleteKey === delKey;
+                  return (
+                    <div
+                      key={sc}
+                      className={`inline-flex items-center rounded-full overflow-hidden ${
+                        active ? 'app-ice-soft font-semibold' : 'ice-surface-2 app-text-2'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectSubcategory(sc);
+                          setConfirmDeleteKey(null);
+                        }}
+                        className={`py-1 ${canDelete && active ? 'pl-2.5 pr-1' : 'px-2.5'}`}
+                      >
+                        {sc}
+                      </button>
+                      {canDelete && active && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            requestInlineDelete(delKey, () =>
+                              onDeleteSubcategory(activeSubject.id, sc)
+                            );
+                          }}
+                          className={`pr-2 pl-1 py-1 text-[11px] ${
+                            confirming ? 'bg-red-500 text-white font-semibold' : 'opacity-75'
+                          }`}
+                        >
+                          {confirming ? '删?' : '×'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDocSheet(false);
+                    onOpenAddSubcat();
+                  }}
+                  className="px-2.5 py-1 rounded-full ice-card border-dashed app-text-2 inline-flex items-center gap-1"
+                >
+                  <IconPlus className="w-3 h-3" />
+                  <span>新建</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Uploaded Documents List */}
+            <div className="space-y-2">
+              <div className="text-[11px] app-text-3">已导入文档（{scopedDocs.length} 份）</div>
+              {scopedDocs.length === 0 ? (
+                <div className="p-4 rounded-2xl ice-surface-2 text-center app-text-3">
+                  当前学科尚未导入文档
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {scopedDocs.map((doc) => {
+                    const isSelected = activeDoc?.id === doc.id && !isAnalyzingView;
+                    const delKey = `doc_${doc.id}`;
+                    const confirming = confirmDeleteKey === delKey;
+                    const docSentCount = doc.chapters.reduce(
+                      (acc, ch) => acc + ch.sentences.length,
+                      0
+                    );
+                    return (
+                      <div
+                        key={doc.id}
+                        className={`p-2.5 rounded-2xl flex items-center justify-between gap-2 transition ${
+                          isSelected ? 'app-ice-soft font-semibold' : 'ice-surface-2 app-text'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (activeSubcategory === ANALYZING_SUBCAT_KEY) {
+                              onSelectSubcategory('全部');
+                            }
+                            setSelectedDocId(doc.id);
+                            setActiveChapterId(doc.chapters[0]?.id || '');
+                            setConfirmDeleteKey(null);
+                            setShowDocSheet(false);
+                          }}
+                          className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                        >
+                          <IconDoc className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{doc.fileName}</span>
+                          <span className="text-[10px] app-text-3 shrink-0">
+                            {doc.chapters.length}章 · {docSentCount}句
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            requestInlineDelete(delKey, () => {
+                              onDeleteDocument(doc.id);
+                              if (selectedDocId === doc.id) {
+                                setSelectedDocId('');
+                                setActiveChapterId('');
+                              }
+                            })
+                          }
+                          className={`px-2 py-1 rounded-lg text-[11px] shrink-0 inline-flex items-center gap-0.5 ${
+                            confirming ? 'bg-red-500 text-white font-semibold' : 'ice-card app-amber'
+                          }`}
+                        >
+                          <IconTrash className="w-3 h-3" />
+                          {confirming && <span>确认</span>}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= AI / LOCAL EXTRACTION MODE SHEET ================= */}
+      {showAiSheet && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/45 flex items-end justify-center"
+          onClick={() => setShowAiSheet(false)}
+        >
+          <div
+            className="w-full max-w-[430px] rounded-t-3xl sheet-surface p-5 space-y-4 text-xs"
+            style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 24px)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">文档拆句引擎设置</h3>
+              <button
+                type="button"
+                onClick={() => setShowAiSheet(false)}
+                className="w-7 h-7 rounded-full ice-card flex items-center justify-center app-text-2"
+              >
+                <IconX className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => onSetAiMode(false)}
+                className={`p-3 rounded-2xl text-left space-y-1 transition ${
+                  !aiConfig.enabled ? 'app-ink-bg' : 'ice-surface-2 app-text-2'
+                }`}
+              >
+                <div className="font-semibold">本地规则拆句</div>
+                <div className="text-[10.5px] opacity-75">完全离线零费用，即时分章</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetAiMode(true)}
+                className={`p-3 rounded-2xl text-left space-y-1 transition ${
+                  aiConfig.enabled ? 'app-ink-bg' : 'ice-surface-2 app-text-2'
+                }`}
+              >
+                <div className="font-semibold">AI 考点精炼</div>
+                <div className="text-[10.5px] opacity-75">自动提炼核心句并标出考点词</div>
+              </button>
+            </div>
+
+            <div className="p-3 rounded-2xl ice-surface-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{
+                    background: aiConfig.apiKey.trim() ? '#4CAF50' : 'var(--app-amber)',
+                  }}
+                />
+                <span className="truncate app-text-2">
+                  {aiConfig.apiKey.trim()
+                    ? `已连接 · ${aiConfig.model || '默认模型'}`
+                    : '尚未配置大模型 API Key'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAiSheet(false);
+                  onOpenAiConfig();
+                }}
+                className="px-2.5 py-1.5 rounded-xl app-ice-soft font-semibold inline-flex items-center gap-1 shrink-0"
+              >
+                <IconSliders className="w-3 h-3" />
+                <span>配置 API</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ================= ALL CHAPTERS SHEET (z-[60] ABOVE Bottom Nav, Crisp Surface) ================= */}
