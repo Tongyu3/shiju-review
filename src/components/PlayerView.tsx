@@ -6,16 +6,25 @@ import type {
   AsmrStory,
   BreezeVoice,
   LoopMode,
+  PlaybackProgress,
   StudyCard,
   StudyDeck,
   SubjectSpace,
   TtsConfig,
 } from '../types';
+import { listCachedKeys } from '../services/audioCache';
 import {
-  buildAudioCacheKey,
-  listCachedKeys,
-} from '../services/audioCache';
-import { detectSmartTone, speakCardSentence, stopAllPlayback } from '../services/ttsService';
+  clearMediaSession,
+  computeCardAudioCacheKey,
+  detectSmartTone,
+  notifyPlaybackPreempted,
+  prefetchCardSentence,
+  speakCardSentence,
+  stopAllPlayback,
+  subscribeMediaActions,
+  syncMediaSession,
+  triggerMediaAction,
+} from '../services/ttsService';
 import { AsmrView } from './AsmrView';
 import {
   IconClock,
@@ -46,6 +55,9 @@ interface PlayerViewProps {
   activeAsmrPersonaId: string;
   asmrStories: AsmrStory[];
   asmrSettings: AsmrSettings;
+  playbackProgress?: PlaybackProgress;
+  onUpdatePlaybackProgress: (patch: Partial<PlaybackProgress>) => void;
+  onRecordPractice: (cardIds: string[], source: 'cloze' | 'audio') => void;
   onUpdateAsmrSettings: (next: AsmrSettings) => void;
   onSelectAsmrPersona: (personaId: string) => void;
   onSaveAsmrPersona: (persona: AsmrPersona) => void;
@@ -74,6 +86,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   activeAsmrPersonaId,
   asmrStories,
   asmrSettings,
+  playbackProgress,
+  onUpdatePlaybackProgress,
+  onRecordPractice,
   onUpdateAsmrSettings,
   onSelectAsmrPersona,
   onSaveAsmrPersona,
@@ -86,16 +101,81 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   onOpenTtsConfig,
   onGoImport,
 }) => {
-  const [playerMode, setPlayerMode] = useState<'standard' | 'asmr'>('standard');
-  const [currentIndex, setCurrentIndex] = useState(0);
+  const [playerMode, setPlayerMode] = useState<'standard' | 'asmr'>(
+    playbackProgress?.playerMode || 'standard'
+  );
+  const initialSavedIdx =
+    deck?.id && playbackProgress?.deckPositions?.[deck.id] != null
+      ? Math.max(0, Math.min(cards.length - 1, playbackProgress.deckPositions[deck.id]))
+      : 0;
+  // Tagged with deckId so switching decks can NEVER overwrite the new deck's saved index with stale state
+  const [indexState, setIndexState] = useState<{ deckId: string; index: number }>({
+    deckId: deck?.id || '',
+    index: initialSavedIdx,
+  });
+  const currentIndex = indexState.index;
+  const setCurrentIndex = (nextIdx: number) => {
+    setIndexState({ deckId: stateRef.current.deck?.id || '', index: nextIdx });
+  };
   const [isPlaying, setIsPlaying] = useState(false);
   const [stageText, setStageText] = useState<string>('就绪');
   const [countdown, setCountdown] = useState<number | null>(null);
   const [cachedKeys, setCachedKeys] = useState<Set<string>>(new Set());
 
+  // Shared Sleep Timer (works for both Standard Recitation and Story ASMR!)
+  const [sleepMode, setSleepMode] = useState<'off' | '15' | '30' | '45' | 'round'>('off');
+  const [sleepRemainSec, setSleepRemainSec] = useState<number>(0);
+  const sleepModeRef = useRef(sleepMode);
+  sleepModeRef.current = sleepMode;
+
+  useEffect(() => {
+    if (sleepMode === 'off' || sleepMode === 'round') {
+      setSleepRemainSec(0);
+      return;
+    }
+    const mins = Number(sleepMode);
+    setSleepRemainSec(mins * 60);
+    const id = window.setInterval(() => {
+      setSleepRemainSec((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(id);
+          setSleepMode('off');
+          triggerMediaAction('stop');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepMode]);
+
+  const cycleSleepTimer = () => {
+    const order: Array<'off' | '15' | '30' | '45' | 'round'> = ['off', '15', '30', '45', 'round'];
+    setSleepMode((prev) => order[(order.indexOf(prev) + 1) % order.length]);
+  };
+
+  const formatSleepLabel = () => {
+    if (sleepMode === 'off') return '定时关闭';
+    if (sleepMode === 'round') return '播完本轮停';
+    const m = Math.floor(sleepRemainSec / 60);
+    const s = sleepRemainSec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
   const playSessionRef = useRef(0);
   const pauseTimerRef = useRef<number | null>(null);
   const handledAutoPlayRef = useRef(0);
+  const lastInitialCardRef = useRef<string | null>(initialCardId);
+  const lastDeckIdRef = useRef<string>(deck?.id || '');
+  const stateRef = useRef({
+    playerMode,
+    currentIndex,
+    isPlaying,
+    cards,
+    deck,
+    ttsConfig,
+  });
+  stateRef.current = { playerMode, currentIndex, isPlaying, cards, deck, ttsConfig };
 
   const activeVoice: BreezeVoice =
     ttsConfig.voices.find((v) => v.id === ttsConfig.activeVoiceId) ||
@@ -117,19 +197,62 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     refreshCacheInfo();
   }, [ttsConfig.activeVoiceId, ttsConfig.smartTone]);
 
+  // Restore saved deck position when switching decks (tagged by deckId so zero race with persist!)
   useEffect(() => {
-    if (initialCardId && cards.length > 0) {
-      const idx = cards.findIndex((c) => c.id === initialCardId);
-      if (idx >= 0) setCurrentIndex(idx);
-    } else if (currentIndex >= cards.length && cards.length > 0) {
-      setCurrentIndex(0);
+    const nextDeckId = deck?.id || '';
+    if (nextDeckId && nextDeckId !== lastDeckIdRef.current) {
+      lastDeckIdRef.current = nextDeckId;
+      const saved = playbackProgress?.deckPositions?.[nextDeckId];
+      const nextIdx =
+        saved != null && cards.length > 0
+          ? Math.max(0, Math.min(cards.length - 1, saved))
+          : 0;
+      setIndexState({ deckId: nextDeckId, index: nextIdx });
     }
-  }, [initialCardId, cards.length]);
+  }, [deck?.id, cards.length]);
+
+  // Persist current deck index ONLY when indexState belongs to the active deck
+  useEffect(() => {
+    if (!deck?.id || cards.length === 0 || indexState.deckId !== deck.id) return;
+    const prevSaved = playbackProgress?.deckPositions?.[deck.id];
+    if (prevSaved !== indexState.index) {
+      onUpdatePlaybackProgress({
+        deckPositions: {
+          ...(playbackProgress?.deckPositions || {}),
+          [deck.id]: indexState.index,
+        },
+      });
+    }
+  }, [deck?.id, indexState.deckId, indexState.index, cards.length]);
+
+  // Jump to initialCardId ONLY when initialCardId actually changes (not when cards.length mutates on split/edit!)
+  useEffect(() => {
+    if (initialCardId && initialCardId !== lastInitialCardRef.current && cards.length > 0) {
+      lastInitialCardRef.current = initialCardId;
+      const idx = cards.findIndex((c) => c.id === initialCardId);
+      if (idx >= 0) {
+        setIndexState({ deckId: deck?.id || '', index: idx });
+      }
+    } else if (!initialCardId) {
+      lastInitialCardRef.current = null;
+    }
+  }, [initialCardId, cards, deck?.id]);
+
+  // Clamp index only if card list shrinks below currentIndex
+  useEffect(() => {
+    if (cards.length > 0 && indexState.index >= cards.length) {
+      setIndexState((prev) => ({
+        deckId: deck?.id || prev.deckId,
+        index: Math.max(0, cards.length - 1),
+      }));
+    }
+  }, [cards.length, indexState.index, deck?.id]);
 
   useEffect(() => {
     if (autoPlayNonce > 0 && autoPlayNonce !== handledAutoPlayRef.current && cards.length > 0) {
       handledAutoPlayRef.current = autoPlayNonce;
       setPlayerMode('standard');
+      onUpdatePlaybackProgress({ playerMode: 'standard' });
       const startIdx = initialCardId
         ? Math.max(0, cards.findIndex((c) => c.id === initialCardId))
         : 0;
@@ -137,11 +260,47 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     }
   }, [autoPlayNonce, cards.length, initialCardId]);
 
+  // Stop local session cleanly if Studio inline speaker or ASMR preempts playback
+  useEffect(() => {
+    const onPreempt = (ev: Event) => {
+      const src = (ev as CustomEvent<{ source?: string }>).detail?.source;
+      if (src !== 'player') {
+        const wasPlaying = stateRef.current.isPlaying;
+        playSessionRef.current += 1;
+        if (pauseTimerRef.current) {
+          window.clearTimeout(pauseTimerRef.current);
+          pauseTimerRef.current = null;
+        }
+        setIsPlaying(false);
+        setCountdown(null);
+        // Release background foreground-service / WakeLock state when Studio or Test preempts us
+        if (wasPlaying && src !== 'asmr') {
+          const cur = stateRef.current.cards[stateRef.current.currentIndex];
+          if (cur) {
+            syncMediaSession({
+              title: stateRef.current.deck?.title || '拾句 · 语音磨耳朵',
+              subtitle: cur.text,
+              isPlaying: false,
+              mode: 'standard',
+            });
+          } else {
+            clearMediaSession();
+          }
+        }
+      }
+    };
+    window.addEventListener('shiju-playback-preempted', onPreempt);
+    return () => {
+      window.removeEventListener('shiju-playback-preempted', onPreempt);
+    };
+  }, []);
+
   useEffect(() => {
     return () => {
       playSessionRef.current += 1;
       if (pauseTimerRef.current) window.clearTimeout(pauseTimerRef.current);
       stopAllPlayback();
+      clearMediaSession();
     };
   }, []);
 
@@ -152,15 +311,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     : { label: '标准朗读', instruction: '', rateFactor: 1, pitch: 1 };
 
   const currentCacheKey = currentCard
-    ? buildAudioCacheKey(
-        currentCard.text,
-        activeVoice.voiceCode,
-        ttsConfig.smartTone ? currentTone.label : 'plain'
-      )
+    ? computeCardAudioCacheKey(currentCard.text, ttsConfig)
     : '';
   const isCurrentCached = currentCacheKey ? cachedKeys.has(currentCacheKey) : false;
 
-  const stopPlayback = () => {
+  const stopPlayback = (clearNotification = false) => {
     playSessionRef.current += 1;
     if (pauseTimerRef.current) {
       window.clearTimeout(pauseTimerRef.current);
@@ -170,22 +325,58 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     setIsPlaying(false);
     setCountdown(null);
     setStageText('已暂停');
+    if (clearNotification) {
+      clearMediaSession();
+    } else {
+      const cur = stateRef.current.cards[stateRef.current.currentIndex];
+      if (cur) {
+        syncMediaSession({
+          title: stateRef.current.deck?.title || '拾句 · 语音磨耳朵',
+          subtitle: cur.text,
+          isPlaying: false,
+          mode: 'standard',
+        });
+      }
+    }
   };
 
   const runPlaybackAt = async (index: number, forceRegenerate = false) => {
-    const card = cards[index];
+    const activeCards = stateRef.current.cards;
+    const activeTts = stateRef.current.ttsConfig;
+    const activeDeckObj = stateRef.current.deck;
+    const card = activeCards[index];
     if (!card) {
-      stopPlayback();
+      stopPlayback(true);
       return;
     }
 
+    notifyPlaybackPreempted('player');
     const sessionId = ++playSessionRef.current;
+    if (pauseTimerRef.current) {
+      window.clearTimeout(pauseTimerRef.current);
+      pauseTimerRef.current = null;
+    }
     setCurrentIndex(index);
     setIsPlaying(true);
     setCountdown(null);
 
+    syncMediaSession({
+      title: `${activeDeckObj?.title || '语音磨耳朵'} (${index + 1}/${activeCards.length})`,
+      subtitle: card.text,
+      isPlaying: true,
+      mode: 'standard',
+    });
+
+    // Silently prefetch NEXT sentence audio while current one plays (zero wait gap!)
+    if (activeTts.loopMode === 'deck' && activeCards.length > 1) {
+      const nextCard = activeCards[(index + 1) % activeCards.length];
+      if (nextCard) {
+        prefetchCardSentence(nextCard.text, activeTts);
+      }
+    }
+
     try {
-      const result = await speakCardSentence(card.text, ttsConfig, {
+      const result = await speakCardSentence(card.text, activeTts, {
         forceRegenerate,
         onStage: (st) => {
           if (playSessionRef.current !== sessionId) return;
@@ -197,6 +388,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       });
 
       if (playSessionRef.current !== sessionId) return;
+      onRecordPractice([card.id], 'audio');
       if (result.source === 'breeze') {
         await refreshCacheInfo();
       } else if (result.breezeError) {
@@ -204,8 +396,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       }
 
       // Pause gap for silent self-recitation before next sentence
-      const gap = ttsConfig.pauseSeconds;
-      if (gap > 0 && ttsConfig.loopMode !== 'once') {
+      const latestTts = stateRef.current.ttsConfig;
+      const gap = latestTts.pauseSeconds;
+      if (gap > 0 && latestTts.loopMode !== 'once') {
         for (let sec = gap; sec >= 1; sec--) {
           if (playSessionRef.current !== sessionId) return;
           setCountdown(sec);
@@ -219,22 +412,92 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
       if (playSessionRef.current !== sessionId) return;
 
-      if (ttsConfig.loopMode === 'single') {
+      const latestCards = stateRef.current.cards;
+      const latestMode = stateRef.current.ttsConfig.loopMode;
+      if (latestMode === 'single') {
+        if (sleepModeRef.current === 'round') {
+          setSleepMode('off');
+          stopPlayback(true);
+          setStageText('本句播完 · 睡眠定时已停止');
+          return;
+        }
         runPlaybackAt(index, false);
-      } else if (ttsConfig.loopMode === 'deck') {
-        const nextIdx = (index + 1) % cards.length;
+      } else if (latestMode === 'deck' && latestCards.length > 0) {
+        if (sleepModeRef.current === 'round' && index >= latestCards.length - 1) {
+          setSleepMode('off');
+          stopPlayback(true);
+          setStageText('本轮整组播完 · 睡眠定时已停止');
+          return;
+        }
+        const nextIdx = (index + 1) % latestCards.length;
         runPlaybackAt(nextIdx, false);
       } else {
         setIsPlaying(false);
         setStageText('本句朗读完成');
+        syncMediaSession({
+          title: `${stateRef.current.deck?.title || '语音磨耳朵'} (${index + 1}/${latestCards.length})`,
+          subtitle: card.text,
+          isPlaying: false,
+          mode: 'standard',
+        });
       }
     } catch (err) {
       if (playSessionRef.current === sessionId) {
         setIsPlaying(false);
         setStageText(err instanceof Error ? err.message : '朗读已中断');
+        syncMediaSession({
+          title: stateRef.current.deck?.title || '拾句 · 语音磨耳朵',
+          subtitle: card.text,
+          isPlaying: false,
+          mode: 'standard',
+        });
       }
     }
   };
+
+  // Handle Android notification bar / lockscreen / Bluetooth MediaSession controls
+  useEffect(() => {
+    return subscribeMediaActions((action) => {
+      const snap = stateRef.current;
+      if (snap.playerMode !== 'standard' || snap.cards.length === 0) return;
+      if (action === 'play') {
+        if (!snap.isPlaying) runPlaybackAt(snap.currentIndex, false);
+      } else if (action === 'pause') {
+        if (snap.isPlaying) stopPlayback(false);
+      } else if (action === 'toggle') {
+        if (snap.isPlaying) stopPlayback(false);
+        else runPlaybackAt(snap.currentIndex, false);
+      } else if (action === 'prev') {
+        const prevIdx = (snap.currentIndex - 1 + snap.cards.length) % snap.cards.length;
+        if (snap.isPlaying) {
+          runPlaybackAt(prevIdx, false);
+        } else {
+          setCurrentIndex(prevIdx);
+          syncMediaSession({
+            title: `${snap.deck?.title || '语音磨耳朵'} (${prevIdx + 1}/${snap.cards.length})`,
+            subtitle: snap.cards[prevIdx]?.text || '',
+            isPlaying: false,
+            mode: 'standard',
+          });
+        }
+      } else if (action === 'next') {
+        const nextIdx = (snap.currentIndex + 1) % snap.cards.length;
+        if (snap.isPlaying) {
+          runPlaybackAt(nextIdx, false);
+        } else {
+          setCurrentIndex(nextIdx);
+          syncMediaSession({
+            title: `${snap.deck?.title || '语音磨耳朵'} (${nextIdx + 1}/${snap.cards.length})`,
+            subtitle: snap.cards[nextIdx]?.text || '',
+            isPlaying: false,
+            mode: 'standard',
+          });
+        }
+      } else if (action === 'stop') {
+        stopPlayback(true);
+      }
+    });
+  }, []);
 
   const loopLabel: Record<LoopMode, string> = {
     deck: '整组连读',
@@ -255,7 +518,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   };
 
   const cycleSpeed = () => {
-    const speeds = [1.0, 1.25, 0.85];
+    const speeds = [1.0, 1.25, 1.5, 0.85];
     const next = speeds[(speeds.indexOf(ttsConfig.speed) + 1) % speeds.length];
     onUpdateTtsConfig({ ...ttsConfig, speed: next });
   };
@@ -276,7 +539,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             </h2>
             <p className="text-xs app-text-2 truncate">
               {playerMode === 'asmr'
-                ? `${deck?.title || '自选卡组'} · 自定义人设 · 断续渗透 + 终局串联`
+                ? `${deck?.title || '自选卡组'} · 剧情自然浸润 · 逐幕自动语气`
                 : currentCard
                 ? `${deck?.title || '复习卡组'} · ${String(currentIndex + 1).padStart(2, '0')} / ${String(cards.length).padStart(2, '0')}`
                 : isBreezeReady
@@ -284,20 +547,33 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 : `系统内置语音 · 可随时接入 Breeze TTS`}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onOpenTtsConfig}
-            className="px-3 py-1.5 rounded-xl ice-card text-xs font-medium flex items-center gap-1.5 shrink-0"
-          >
-            <span
-              className="w-2 h-2 rounded-full"
-              style={{
-                background: isBreezeReady ? '#4CAF50' : 'var(--app-amber)',
-              }}
-            />
-            <IconSliders className="w-3.5 h-3.5" />
-            <span>语音配置</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={cycleSleepTimer}
+              title="点击切换睡眠定时（关闭 / 15分 / 30分 / 45分 / 播完本轮）"
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-medium inline-flex items-center gap-1 transition ${
+                sleepMode !== 'off' ? 'app-amber-soft font-semibold' : 'ice-card app-text-2'
+              }`}
+            >
+              <IconClock className="w-3.5 h-3.5" />
+              <span className="font-mono">{formatSleepLabel()}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenTtsConfig}
+              className="px-2.5 py-1.5 rounded-xl ice-card text-xs font-medium flex items-center gap-1.5 shrink-0"
+            >
+              <span
+                className="w-2 h-2 rounded-full"
+                style={{
+                  background: isBreezeReady ? '#4CAF50' : 'var(--app-amber)',
+                }}
+              />
+              <IconSliders className="w-3.5 h-3.5" />
+              <span>语音配置</span>
+            </button>
+          </div>
         </div>
 
         {/* Clean 2-Mode Capsule Switcher: 标准磨耳朵 | 剧情 ASMR */}
@@ -306,8 +582,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             type="button"
             onClick={() => {
               if (playerMode !== 'standard') {
-                stopPlayback();
+                notifyPlaybackPreempted('player');
+                stopPlayback(true);
                 setPlayerMode('standard');
+                onUpdatePlaybackProgress({ playerMode: 'standard' });
               }
             }}
             className={`py-2 rounded-xl transition flex items-center justify-center gap-1.5 ${
@@ -321,8 +599,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             type="button"
             onClick={() => {
               if (playerMode !== 'asmr') {
-                stopPlayback();
+                stopPlayback(true);
                 setPlayerMode('asmr');
+                onUpdatePlaybackProgress({ playerMode: 'asmr' });
               }
             }}
             className={`py-2 rounded-xl transition flex items-center justify-center gap-1.5 ${
@@ -334,8 +613,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           </button>
         </div>
 
-        {/* ================= ASMR STORY MODE ================= */}
-        {playerMode === 'asmr' ? (
+        {/* ================= ASMR STORY MODE (Kept mounted inside PlayerView!) ================= */}
+        <div className={playerMode === 'asmr' ? '' : 'hidden'}>
           <AsmrView
             activeSubject={activeSubject}
             activeSubcategory={activeSubcategory}
@@ -349,6 +628,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             activePersonaId={activeAsmrPersonaId}
             stories={asmrStories}
             settings={asmrSettings}
+            playbackProgress={playbackProgress}
+            isActiveMode={playerMode === 'asmr'}
+            onUpdatePlaybackProgress={onUpdatePlaybackProgress}
+            onRecordPractice={onRecordPractice}
             onUpdateSettings={onUpdateAsmrSettings}
             onSelectPersona={onSelectAsmrPersona}
             onSavePersona={onSaveAsmrPersona}
@@ -360,7 +643,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             onOpenTtsConfig={onOpenTtsConfig}
             onGoImport={onGoImport}
           />
-        ) : !currentCard ? (
+        </div>
+
+        {playerMode === 'standard' && (!currentCard ? (
           <div className="space-y-3 pt-2">
             <div className="rounded-3xl p-6 ice-card text-center space-y-4">
               <div className="w-12 h-12 mx-auto rounded-2xl app-ice-soft flex items-center justify-center">
@@ -524,7 +809,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               </button>
             </div>
           </>
-        )}
+        ))}
       </div>
 
       {/* Transport Controls (Only in Standard mode when cards exist) */}

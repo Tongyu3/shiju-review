@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { StudyCard, StudyDeck, StudyStats, SubjectSpace } from '../types';
+import { computeScopeRetention, getLocalDayStart, isCardStudied } from '../services/studyTracker';
 import { IconPlus, IconTrash } from './Icons';
 
 interface EbbinghausModalProps {
@@ -89,15 +90,16 @@ export const EbbinghausModal: React.FC<EbbinghausModalProps> = ({
 
   // Real-time tracking strictly from cards that have ACTUALLY started being memorized in this scope
   const now = Date.now();
-  const todayStart = new Date().setHours(0, 0, 0, 0);
-  const studiedCards = useMemo(
-    () => scopedCards.filter((c) => Boolean(c.firstStudiedAt || c.lastReviewedAt || c.mastered)),
-    [scopedCards]
-  );
+  const todayStart = getLocalDayStart(now);
+  const studiedCards = useMemo(() => scopedCards.filter(isCardStudied), [scopedCards]);
   const hasStarted = studiedCards.length > 0;
   const dueCount = scopedCards.filter((c) => !c.mastered || c.nextReviewAt <= now).length;
   const masteredCount = scopedCards.filter((c) => c.mastered).length;
   const reviewedToday = scopedCards.filter((c) => (c.lastReviewedAt || 0) >= todayStart).length;
+  const totalPractices = scopedCards.reduce(
+    (sum, c) => sum + (c.practiceCount || c.reviewHistory?.length || (c.mastered ? 1 : 0)),
+    0
+  );
 
   // Earliest start timestamp for THIS scope (determines real elapsed days on X-axis!)
   const earliestStartTs = useMemo(() => {
@@ -111,16 +113,7 @@ export const EbbinghausModal: React.FC<EbbinghausModalProps> = ({
     ? Math.max(0.05, (now - earliestStartTs) / (86400 * 1000))
     : 0;
 
-  const currentRetentionPct = !hasStarted
-    ? 0
-    : Math.round(
-        studiedCards.reduce((sum, c) => {
-          const base = c.mastered ? 76 + Math.min(24, c.reviewStage * 5) : 38 + c.reviewStage * 8;
-          const overdueHours = Math.max(0, (now - c.nextReviewAt) / (3600 * 1000));
-          const decay = overdueHours > 0 ? Math.min(48, Math.round(Math.log1p(overdueHours) * 11)) : 0;
-          return sum + Math.max(12, Math.min(100, base - decay));
-        }, 0) / studiedCards.length
-      );
+  const currentRetentionPct = computeScopeRetention(scopedCards, now);
 
   const activeScopeLabel = useMemo(() => {
     if (selectedDeckId !== 'all') {
@@ -549,7 +542,7 @@ export const EbbinghausModal: React.FC<EbbinghausModalProps> = ({
             </div>
             {!hasStarted && (
               <p className="text-[11px] app-text-2 leading-5">
-                「{activeScopeLabel}」当前还没有背诵记录。在你开始背诵并标记第一张卡片后，系统将从那一刻精确计时并实时追踪这条曲线。
+                「{activeScopeLabel}」当前还没有背诵记录。在拼卡里点开挖空核对、用朗读/ASMR 听完，或点击「忘了 / 模糊 / 记牢」都会立刻启动精准追踪。
               </p>
             )}
           </div>
@@ -634,8 +627,10 @@ export const EbbinghausModal: React.FC<EbbinghausModalProps> = ({
         {/* Scoped Summary Stats */}
         <div className="grid grid-cols-3 gap-2 text-center">
           <div className="p-2.5 rounded-2xl ice-surface-2">
-            <div className="text-sm font-bold app-ice">{scopedCards.length} 句</div>
-            <div className="text-[11px] app-text-2 mt-0.5">本分类总卡</div>
+            <div className="text-sm font-bold app-ice">
+              {studiedCards.length} / {scopedCards.length}
+            </div>
+            <div className="text-[11px] app-text-2 mt-0.5">已练 / 总句数</div>
           </div>
           <div className="p-2.5 rounded-2xl ice-surface-2">
             <div className="text-sm font-bold app-amber">{dueCount} 句</div>
@@ -645,9 +640,14 @@ export const EbbinghausModal: React.FC<EbbinghausModalProps> = ({
             <div className="text-sm font-bold">
               {reviewedToday} / {masteredCount}
             </div>
-            <div className="text-[11px] app-text-2 mt-0.5">今日/已掌握</div>
+            <div className="text-[11px] app-text-2 mt-0.5">今日已练/熟记</div>
           </div>
         </div>
+        {totalPractices > 0 && (
+          <div className="text-center text-[11px] app-text-3">
+            本分类累计有效练习 {totalPractices} 次（含挖空核对、磨耳朵朗读与记忆评级）
+          </div>
+        )}
 
         <button
           type="button"

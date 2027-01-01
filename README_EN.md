@@ -41,27 +41,28 @@ Upload lecture slides or study guides in **PDF, Word (`.docx`), PowerPoint (`.pp
 - Includes full-directory & full-chapter drawers plus inline quick-delete buttons on uploaded files, custom subcategories, and chapters.
 
 ### 3. Modular Card Studio & Dual-Engine Smart Cloze (`Off / Low / Medium / High`)
-- **Card Assembly**: Reorder cards, merge adjacent cards in one tap, split long sentences, attach study notes, and filter by chapter or mastery.
+- **Card Assembly & Precision Splitting**: Reorder cards, merge adjacent cards in one tap, **interactively choose exact split positions** (tap tokens or punctuation suggestions, fine-tune slider, auto-detect keyword boundary conflicts, automatically preserve & supplement Cloze keywords), 5-second Undo toast, Focus Flashcard mode, and global/deck search.
 - **AI Keyword Highlighting + Native ICU Word Segmentation**:
   - With an LLM configured, batch-extracts exact exam-critical terms per card (persisted locally so each card is analyzed only once) and masks progressively across Low / Medium / High difficulty.
   - Offline fallback uses native `Intl.Segmenter('zh-CN', { granularity: 'word' })` + compound-noun merging + stopword filtering—never slicing words mid-character or hiding filler connectors.
-- **Auto-Typeset Export**: Exports cleanly formatted study sheets grouped by chapter to **Word (`.doc`), Printable PDF, Markdown, or TXT**, with optional study notes or blank-fill Cloze worksheets.
+- **Auto-Typeset Export**: Exports cleanly formatted study sheets grouped by chapter to **Word (`.doc`), Printable PDF, Markdown, or TXT**, with native Android Share & PrintManager integration, optional study notes, or blank-fill Cloze worksheets.
 
-### 4. BreezeBlue TTS Player & Local Audio Cache (Zero Duplicate Quota Usage)
+### 4. BreezeBlue TTS Player, Background Keep-Alive & Notification Controls
 - Built-in support for **`https://api.breeze.blue/v1`** (`POST /v1/text-to-speech/{voice_id}` with `xi-api-key`), featuring **automatic model & voice discovery** (`/v1/models` & `/v1/voices`) and full **Voice Management** (add custom Voice IDs, switch voices, delete any voice, and live audio preview).
-- **Generate Once, Replay Forever Locally**: Synthesized audio clips are cached in device `IndexedDB` keyed by `(sentence + voice + tone)`, making continuous loops and future reviews completely free of repeat API calls.
-- **Native Android Dual Audio Engine**: Bridges Android's native `MediaPlayer` (bypassing WebView autoplay restrictions) and Android's native `TextToSpeech` for reliable offline playback, alongside continuous deck loop, single-sentence loop, silent recall pause countdowns, and variable speed.
+- **Generate Once + Next-Sentence Prefetch**: Synthesized audio clips are cached in device `IndexedDB` keyed by `(sentence + voice + tone)`, with silent background prefetching of the next sentence so loops replay with zero delay and zero repeat quota usage.
+- **Android Background Keep-Alive & Notification Bar Controls**: Built-in `mediaPlayback` foreground service, `MediaSession`, lockscreen & notification bar controls (Prev / Play-Pause / Next / Close), AudioFocus handling, headphone unplug auto-pause, and WebView background timer keep-alive, plus Tab Keep-Alive so switching tabs never interrupts audio or resets study progress.
 
-### 5. Story ASMR Study Mode (Custom Personas + 3-Act Scripts + Offline Ambience)
-- Toggle seamlessly to **Story ASMR** inside the Player tab with built-in & fully customizable personas (character name, nickname, personality/vibe, and intensity slider `Subtle / Playful / Immersive`).
-- Pick 1–6 flashcards and let your configured LLM craft a **3-Act Whisper Script** (`Act 1: Atmosphere Hook → Act 2: Fragmented Teasing & Recall Pauses → Act 3: Cohesive Full Recap`), editable line-by-line and saved locally for zero-cost replay.
-- Streams through your selected BreezeBlue / external TTS voice with IndexedDB audio caching plus a 100% offline procedural Web Audio ambient mixer (**Late-Night Rain / Library Page Turns / Cozy Fireplace**).
+### 5. Story ASMR Study Mode (Organic Story Weaving + Per-Line Auto Vocal Tone + Offline Ambience)
+- Toggle seamlessly to **Story ASMR** inside the Player tab with 4 natural blending styles (**Story Weave / Daily Chat / Bedtime Story / Playful Quiz**) so exam concepts flow inside real stories and metaphors instead of abrupt textbook copy-pastes, paired with customizable personas (`Subtle / Playful / Immersive`).
+- Automatically generates per-segment **vocal moods** (Whisper, Teasing, Gentle, Shy Pause, Playful Laugh, Soft Serious, Sleepy Coax, Vivid Story), natural-language vocal delivery instructions, and dynamic pacing—all editable line-by-line and saved locally for zero-cost replay.
+- Drives BreezeBlue / OpenAI-compatible TTS and native speech with each segment's auto-tone, next-line prefetching, IndexedDB caching, and a 100% offline procedural Web Audio ambient mixer (**Late-Night Rain / Library Page Turns / Cozy Fireplace**).
 
-### 6. Interactive, Editable Per-Scope Ebbinghaus Forgetting Curve
-- Independently tracks retention curves, first-study timestamps, and review history per **Subject**, **Subcategory**, or **Individual Deck**.
-- Interactive SVG coordinate chart with tappable review checkpoints and fully customizable review intervals (default `1 / 2 / 4 / 7 / 15 / 30` days).
+### 6. Dual-Track Ebbinghaus Forgetting Curve & JSON Backup
+- **Passive + Active Tracking**: Cloze peeks and completed audio recitations automatically log practice sessions and update memory retention, paired with 3-level recall ratings (`Forgot / Fuzzy / Mastered`) and local-timezone streak tracking.
+- Independently tracks retention curves, first-study timestamps, and review history per **Subject**, **Subcategory**, or **Individual Deck**, with tappable checkpoints and customizable intervals (default `1 / 2 / 4 / 7 / 15 / 30` days).
+- Stores imported documents in IndexedDB and supports one-tap JSON backup export & restore.
 
-### 6. Tactile Natural Material Aesthetics
+### 7. Tactile Natural Material Aesthetics
 - **GPU WebGL 60fps Water-Droplet Switch**: Driven by a 240Hz spring-damper and volume-conserving capillary oscillation solver with real optical refraction, caustics, and daylight-to-moonlit shading.
 - **9 Synchronized Natural Material Themes**: Ice Crystal, Moss & Ferns, Warm Amber, Song Celadon, Xuan Ink, River Pebble, Zen Sand, Woven Linen, and Deep Slate—harmonizing the switch track, floating glass dock, and entire color system.
 - Full Android 15 edge-to-edge safe-area support, automatic Day/Night status bar icon contrast, and native soft-keyboard viewport lifting.

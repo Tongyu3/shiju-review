@@ -28,6 +28,15 @@ export interface SpeakResult {
   breezeError?: string;
 }
 
+export type MediaControlAction = 'play' | 'pause' | 'toggle' | 'prev' | 'next' | 'stop';
+
+export interface MediaSessionMeta {
+  title: string;
+  subtitle: string;
+  isPlaying: boolean;
+  mode?: 'standard' | 'asmr';
+}
+
 interface NativeBridge {
   playBase64Audio?: (base64Audio: string, speed: number, playbackId: string) => boolean;
   stopNativeAudio?: () => void;
@@ -39,10 +48,145 @@ interface NativeBridge {
     utteranceId: string
   ) => boolean;
   stopNativeSpeak?: () => void;
+  updateMediaNotification?: (
+    title: string,
+    subtitle: string,
+    isPlaying: boolean,
+    mode: string
+  ) => void;
+  stopMediaNotification?: () => void;
+  shareTextFile?: (filename: string, mimeType: string, content: string) => boolean;
+  printHtmlDocument?: (jobName: string, htmlContent: string) => boolean;
 }
 
 function getNativeBridge(): NativeBridge | undefined {
   return (window as unknown as { ShijuNative?: NativeBridge }).ShijuNative;
+}
+
+const mediaActionListeners = new Set<(action: MediaControlAction) => void>();
+let nativeMediaBound = false;
+
+function dispatchMediaAction(action: MediaControlAction): void {
+  mediaActionListeners.forEach((fn) => {
+    try {
+      fn(action);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+function ensureMediaActionBridge(): void {
+  if (nativeMediaBound || typeof window === 'undefined') return;
+  nativeMediaBound = true;
+
+  window.addEventListener('shiju-media-action', (ev: Event) => {
+    const action = (ev as CustomEvent<{ action?: MediaControlAction }>).detail?.action;
+    if (action) dispatchMediaAction(action);
+  });
+
+  if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+    const ms = navigator.mediaSession;
+    try {
+      ms.setActionHandler('play', () => dispatchMediaAction('play'));
+      ms.setActionHandler('pause', () => dispatchMediaAction('pause'));
+      ms.setActionHandler('previoustrack', () => dispatchMediaAction('prev'));
+      ms.setActionHandler('nexttrack', () => dispatchMediaAction('next'));
+      ms.setActionHandler('stop', () => dispatchMediaAction('stop'));
+    } catch {
+      // Some WebViews only support a subset of MediaSession actions
+    }
+  }
+}
+
+export function subscribeMediaActions(handler: (action: MediaControlAction) => void): () => void {
+  ensureMediaActionBridge();
+  mediaActionListeners.add(handler);
+  return () => {
+    mediaActionListeners.delete(handler);
+  };
+}
+
+export function triggerMediaAction(action: MediaControlAction): void {
+  ensureMediaActionBridge();
+  dispatchMediaAction(action);
+}
+
+const mediaStateListeners = new Set<(meta: MediaSessionMeta | null) => void>();
+let lastMediaState: MediaSessionMeta | null = null;
+
+export function subscribeMediaState(handler: (meta: MediaSessionMeta | null) => void): () => void {
+  mediaStateListeners.add(handler);
+  handler(lastMediaState);
+  return () => {
+    mediaStateListeners.delete(handler);
+  };
+}
+
+export function syncMediaSession(meta: MediaSessionMeta): void {
+  ensureMediaActionBridge();
+  const title = meta.title.trim() || '拾句 · 语音磨耳朵';
+  const subtitle = meta.subtitle.trim() || '正在背诵复习';
+  const normalized: MediaSessionMeta = {
+    title,
+    subtitle,
+    isPlaying: meta.isPlaying,
+    mode: meta.mode || 'standard',
+  };
+  lastMediaState = normalized;
+  mediaStateListeners.forEach((fn) => {
+    try {
+      fn(normalized);
+    } catch {
+      // ignore
+    }
+  });
+
+  getNativeBridge()?.updateMediaNotification?.(
+    title,
+    subtitle,
+    meta.isPlaying,
+    meta.mode || 'standard'
+  );
+
+  if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+    try {
+      if (typeof MediaMetadata !== 'undefined') {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title,
+          artist: meta.mode === 'asmr' ? '拾句 · 剧情 ASMR' : '拾句 · 语音磨耳朵',
+          album: subtitle.slice(0, 60),
+        });
+      }
+      navigator.mediaSession.playbackState = meta.isPlaying ? 'playing' : 'paused';
+    } catch {
+      // ignore unsupported MediaMetadata
+    }
+  }
+}
+
+export function clearMediaSession(): void {
+  lastMediaState = null;
+  mediaStateListeners.forEach((fn) => {
+    try {
+      fn(null);
+    } catch {
+      // ignore
+    }
+  });
+  getNativeBridge()?.stopMediaNotification?.();
+  if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+    try {
+      navigator.mediaSession.playbackState = 'none';
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function notifyPlaybackPreempted(source: 'studio' | 'player' | 'asmr' | 'test'): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('shiju-playback-preempted', { detail: { source } }));
 }
 
 export function normalizeBreezeBaseUrl(rawUrl: string): string {
@@ -70,31 +214,47 @@ export function detectSmartTone(text: string): SmartToneResult {
     return {
       label: '清晰英文领读',
       instruction: 'Read clearly in natural academic English with steady pacing and crisp articulation.',
+      rateFactor: 0.94,
+      pitch: 1.0,
+    };
+  }
+  if (/[？?]$/.test(text.trim()) || /(为什么|如何理解|怎样看待|有何意义)/.test(text)) {
+    return {
+      label: '启发设问引导',
+      instruction: '用温和启发、略带思考停顿与微扬尾音的设问语气朗读，引导听众回忆答案。',
+      rateFactor: 0.96,
+      pitch: 1.03,
+    };
+  }
+  if (/(是指|定义|概念|又称|称为|意味着)/.test(text)) {
+    return {
+      label: '清晰概念释义',
+      instruction: '用沉着清晰、重点术语吐字分明的学术讲解语气朗读，在概念词前后自然略顿。',
       rateFactor: 0.95,
       pitch: 1.0,
     };
   }
-  if (/(必须|唯一标准|根本|无效|禁止|核心|本质)/.test(text)) {
+  if (/(必须|唯一标准|根本|无效|禁止|核心|本质|绝对|决定)/.test(text)) {
     return {
       label: '重点强调讲解',
-      instruction: '用清晰笃定、略带重点强调的讲师语气朗读考点。',
-      rateFactor: 0.96,
+      instruction: '用清晰笃定、略带重点强调的讲师语气朗读考点，突出核心判断词。',
+      rateFactor: 0.95,
       pitch: 1.02,
     };
   }
-  if (/(第一|第二|一、|二、|包括|分为)/.test(text)) {
+  if (/(第一|第二|一、|二、|包括|分为|构成要件|主要特征)/.test(text)) {
     return {
       label: '条理分明宣读',
-      instruction: '用条理清晰、层次分明的播音语气朗读，在分点处自然略作停顿。',
-      rateFactor: 1.0,
+      instruction: '用条理清晰、层次分明的播音语气朗读，在分点与顿号处自然略作停顿。',
+      rateFactor: 0.98,
       pitch: 1.0,
     };
   }
   return {
     label: '沉稳柔和伴读',
-    instruction: '用温和沉稳、适合长时间复习磨耳朵的语气自然朗读。',
-    rateFactor: 1.0,
-    pitch: 1.0,
+    instruction: '用温和沉稳、适合长时间复习磨耳朵的语气自然朗读，语调舒缓不机械。',
+    rateFactor: 0.98,
+    pitch: 0.99,
   };
 }
 
@@ -142,7 +302,7 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-async function playBlob(blob: Blob, speed: number): Promise<void> {
+async function playBlob(blob: Blob, speed: number, estimatedDurationMs = 180000): Promise<void> {
   stopAllPlayback();
 
   // 1. On Android APK, play through real native MediaPlayer (immune to WebView autoplay & codec blocks!)
@@ -167,10 +327,12 @@ async function playBlob(blob: Blob, speed: number): Promise<void> {
           else resolve();
         }
       };
+      // Generous safety timeout (2 min ~ 6 min) so long ASMR Act 3 recaps are NEVER cut off mid-sentence
+      const safetyMs = Math.max(120000, Math.min(360000, estimatedDurationMs));
       const timer = window.setTimeout(() => {
         cleanup();
         resolve();
-      }, 65000);
+      }, safetyMs);
       activeNativeAudioCleanup = () => {
         cleanup();
         resolve();
@@ -482,10 +644,11 @@ async function fetchBreezeTtsBlob(
         model: config.model || 'breeze-tts-2',
         input: preparedText,
         voice: targetVoiceCode,
-        speed: config.speed,
+        // Keep synthesized MP3 at 1.0x so cached blobs stay neutral and playBlob applies effectivePlaybackSpeed once!
+        speed: 1.0,
         response_format: 'mp3',
       };
-      if (config.smartTone) {
+      if (tone.instruction) {
         payload.instructions = tone.instruction;
       }
     } else {
@@ -606,7 +769,7 @@ async function fetchBreezeTtsBlob(
   }
 }
 
-function sanitizeSpokenText(raw: string): string {
+export function sanitizeSpokenText(raw: string): string {
   return raw
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/<img\b[^>]*>/gi, '')
@@ -620,22 +783,15 @@ function sanitizeSpokenText(raw: string): string {
     .trim();
 }
 
-/**
- * Generates (only once!) or replays cached audio for a sentence card.
- * If already cached in IndexedDB for (text + voiceCode), zero Breeze TTS API calls are made!
- */
-export async function speakCardSentence(
+// Track in-flight background prefetches so speakCardSentence can await them instead of firing duplicate API calls
+const inFlightPrefetches = new Map<string, Promise<Blob | null>>();
+
+function resolveVoiceAndTone(
   rawText: string,
   config: TtsConfig,
-  options?: {
-    forceRegenerate?: boolean;
-    onStage?: (stage: 'cache' | 'generating' | 'playing' | 'system') => void;
-  }
-): Promise<SpeakResult> {
+  toneOverride?: SmartToneResult
+) {
   const text = sanitizeSpokenText(rawText);
-  if (!text) {
-    return { source: 'system', cacheKey: '', toneLabel: '空白' };
-  }
   const voice =
     config.voices.find((v) => v.id === config.activeVoiceId) ||
     config.voices[0] || {
@@ -645,16 +801,91 @@ export async function speakCardSentence(
       voiceCode: 'breeze-female-lecture',
     };
 
-  const tone = config.smartTone
+  const tone: SmartToneResult = toneOverride
+    ? toneOverride
+    : config.smartTone
     ? detectSmartTone(text)
     : { label: '标准朗读', instruction: '', rateFactor: 1.0, pitch: 1.0 };
 
-  const cacheKey = buildAudioCacheKey(
-    text,
-    voice.voiceCode,
-    config.smartTone ? tone.label : 'plain'
-  );
+  const toneTag = toneOverride
+    ? `${tone.label}:${tone.instruction.slice(0, 18)}`
+    : config.smartTone
+    ? tone.label
+    : 'plain';
 
+  const cacheKey = text ? buildAudioCacheKey(text, voice.voiceCode, toneTag) : '';
+
+  return { text, voice, tone, cacheKey };
+}
+
+export function computeCardAudioCacheKey(
+  rawText: string,
+  config: TtsConfig,
+  toneOverride?: SmartToneResult
+): string {
+  return resolveVoiceAndTone(rawText, config, toneOverride).cacheKey;
+}
+
+/**
+ * Silently pre-synthesizes and caches the NEXT sentence/segment in IndexedDB while the current one plays.
+ * Eliminates dead-air gaps between sentences with zero duplicate quota consumption.
+ */
+export function prefetchCardSentence(
+  rawText: string,
+  config: TtsConfig,
+  toneOverride?: SmartToneResult
+): void {
+  if (config.provider !== 'breeze' || !config.apiKey.trim()) return;
+  const { text, voice, tone, cacheKey } = resolveVoiceAndTone(rawText, config, toneOverride);
+  if (!text || !cacheKey || inFlightPrefetches.has(cacheKey)) return;
+
+  const task = (async (): Promise<Blob | null> => {
+    try {
+      const existing = await getCachedAudio(cacheKey);
+      if (existing && existing.blob.size > 0) return existing.blob;
+      const blob = await fetchBreezeTtsBlob(text, config, voice, tone);
+      if (blob && blob.size > 0) {
+        await saveCachedAudio(cacheKey, blob, voice.voiceCode, text);
+        return blob;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inFlightPrefetches.delete(cacheKey);
+    }
+  })();
+
+  inFlightPrefetches.set(cacheKey, task);
+}
+
+/**
+ * Generates (only once!) or replays cached audio for a sentence card.
+ * If already cached in IndexedDB for (text + voiceCode), zero Breeze TTS API calls are made!
+ */
+export async function speakCardSentence(
+  rawText: string,
+  config: TtsConfig,
+  options?: {
+    forceRegenerate?: boolean;
+    toneOverride?: SmartToneResult;
+    onStage?: (stage: 'cache' | 'generating' | 'playing' | 'system') => void;
+  }
+): Promise<SpeakResult> {
+  const { text, voice, tone, cacheKey } = resolveVoiceAndTone(
+    rawText,
+    config,
+    options?.toneOverride
+  );
+  if (!text) {
+    return { source: 'system', cacheKey: '', toneLabel: '空白' };
+  }
+
+  const effectivePlaybackSpeed = Math.max(
+    0.55,
+    Math.min(2.0, Number(((config.speed || 1.0) * (tone.rateFactor || 1.0)).toFixed(2)))
+  );
+  const estDurationMs = Math.max(120000, text.length * 1000);
   const useExternalTts = Boolean(config.apiKey.trim()) && (config.provider === 'breeze' || Boolean(options?.forceRegenerate));
 
   // 1. Check persistent IndexedDB cache first -> ZERO API calls on replay!
@@ -662,8 +893,20 @@ export async function speakCardSentence(
     const cached = await getCachedAudio(cacheKey);
     if (cached && cached.blob.size > 0) {
       options?.onStage?.('cache');
-      await playBlob(cached.blob, config.speed);
+      await playBlob(cached.blob, effectivePlaybackSpeed, estDurationMs);
       return { source: 'cache', cacheKey, toneLabel: tone.label };
+    }
+
+    // 1b. If a background prefetch for this exact sentence is already in flight, reuse it!
+    const pending = inFlightPrefetches.get(cacheKey);
+    if (pending) {
+      options?.onStage?.('generating');
+      const prefetchedBlob = await pending;
+      if (prefetchedBlob && prefetchedBlob.size > 0) {
+        options?.onStage?.('playing');
+        await playBlob(prefetchedBlob, effectivePlaybackSpeed, estDurationMs);
+        return { source: 'breeze', cacheKey, toneLabel: tone.label };
+      }
     }
   }
 
@@ -677,7 +920,7 @@ export async function speakCardSentence(
       const blob = await fetchBreezeTtsBlob(text, config, voice, tone);
       await saveCachedAudio(cacheKey, blob, voice.voiceCode, text);
       options?.onStage?.('playing');
-      await playBlob(blob, config.speed);
+      await playBlob(blob, effectivePlaybackSpeed, estDurationMs);
       return { source: 'breeze', cacheKey, toneLabel: tone.label };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : '请求失败';

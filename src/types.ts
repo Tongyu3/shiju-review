@@ -53,6 +53,10 @@ export interface AnalyzingTask {
   errorMessage?: string;
 }
 
+export type ReviewRating = 'forgot' | 'fuzzy' | 'mastered';
+
+export type ClozeDifficulty = 'off' | 'low' | 'medium' | 'high';
+
 export interface StudyCard {
   id: string;
   deckId: string;
@@ -68,6 +72,8 @@ export interface StudyCard {
   firstStudiedAt?: number;
   lastReviewedAt?: number;
   reviewHistory?: number[];
+  practiceCount?: number;
+  lastRating?: ReviewRating;
   order: number;
 }
 
@@ -117,11 +123,24 @@ export interface AiExtractConfig {
 
 export type TeaseLevel = 'subtle' | 'playful' | 'immersive';
 
+export type AsmrBlendStyle = 'story_weave' | 'daily_chat' | 'roleplay_quiz' | 'bedtime_story';
+
+export type AsmrMoodKey =
+  | 'whisper'
+  | 'teasing'
+  | 'gentle'
+  | 'shy_pause'
+  | 'playful_laugh'
+  | 'serious_soft'
+  | 'sleepy_coax'
+  | 'vivid_story';
+
 export interface AsmrPersona {
   id: string;
   name: string;
   userNickname: string;
   personality: string;
+  voiceStyle?: string; // Distinct vocal texture, pacing & signature cadence
   teaseLevel: TeaseLevel;
   isCustom?: boolean;
 }
@@ -133,6 +152,10 @@ export interface AsmrSegment {
   spokenText: string;
   pauseAfterSec: number;
   highlightedPoint?: string;
+  voiceMood?: AsmrMoodKey;
+  toneInstruction?: string;
+  speechRate?: number;
+  emotionTransition?: string; // How this segment's emotion flows from the previous segment
 }
 
 export interface AsmrStory {
@@ -144,6 +167,8 @@ export interface AsmrStory {
   personaName: string;
   cardIds: string[];
   segments: AsmrSegment[];
+  blendStyle?: AsmrBlendStyle;
+  emotionArc?: string; // Overall emotional trajectory across the full story
   createdAt: number;
 }
 
@@ -154,6 +179,9 @@ export interface AsmrSettings {
   avoidRecentRepeat: boolean;
   autoFreshScene: boolean;
   customScenePrompt: string;
+  blendStyle?: AsmrBlendStyle;
+  autoVoiceTone?: boolean;
+  seamlessFlow?: boolean; // Continuous zero-gap playback between narrative chapters
 }
 
 export interface StudyStats {
@@ -161,6 +189,19 @@ export interface StudyStats {
   lastStudyDate: string;
   dailyCounts: number[]; // last 5 days
   totalMastered: number;
+}
+
+export interface PlaybackProgress {
+  playerMode?: 'standard' | 'asmr';
+  deckPositions?: Record<string, number>; // deckId -> last sentence index
+  asmrStoryId?: string;
+  asmrSegByStory?: Record<string, number>; // storyId -> last segment index
+}
+
+export interface StudioDeckPrefs {
+  clozeDifficulty: ClozeDifficulty;
+  filterMode: 'all' | 'unmastered' | 'cloze';
+  chapterFilter: string;
 }
 
 export interface AppState {
@@ -181,5 +222,7 @@ export interface AppState {
   activeAsmrPersonaId?: string;
   asmrStories?: AsmrStory[];
   asmrSettings?: AsmrSettings;
+  playbackProgress?: PlaybackProgress;
+  studioPrefsByDeck?: Record<string, StudioDeckPrefs>;
   stats: StudyStats;
 }

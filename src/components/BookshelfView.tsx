@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { StudyCard, StudyDeck, SubjectSpace } from '../types';
+import { computeScopeRetention, getLocalDayStart, isCardStudied } from '../services/studyTracker';
 import { GooeyTabs } from './GooeyTabs';
 import {
   IconChevronRight,
@@ -45,12 +46,34 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   onOpenDeck,
 }) => {
   const [confirmDelSc, setConfirmDelSc] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
   const visibleSubjects = subjects.slice(0, 3);
   const filteredDecks = decks.filter(
     (d) =>
       d.subjectId === activeSubject.id &&
       (activeSubcategory === '全部' || d.subcategory === activeSubcategory)
   );
+
+  // Global quick search across all cards
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const deckMap = new Map(decks.map((d) => [d.id, d]));
+    const subjMap = new Map(subjects.map((s) => [s.id, s.name]));
+    return cards
+      .filter(
+        (c) =>
+          c.text.toLowerCase().includes(q) ||
+          c.note.toLowerCase().includes(q) ||
+          c.chapterTitle.toLowerCase().includes(q)
+      )
+      .slice(0, 20)
+      .map((c) => ({
+        card: c,
+        deckTitle: deckMap.get(c.deckId)?.title || '复习卡组',
+        subjectName: subjMap.get(c.subjectId) || '',
+      }));
+  }, [searchQuery, cards, decks, subjects]);
 
   // Scope cards strictly to active subject (+ active subcategory if selected) so each category tracks independently!
   const scopedCards = cards.filter(
@@ -59,26 +82,16 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
       (activeSubcategory === '全部' || c.subcategory === activeSubcategory)
   );
   const now = Date.now();
-  const todayStart = new Date().setHours(0, 0, 0, 0);
+  const todayStart = getLocalDayStart(now);
   const totalCards = scopedCards.length;
-  const studiedCards = scopedCards.filter((c) => Boolean(c.firstStudiedAt || c.lastReviewedAt || c.mastered));
+  const studiedCards = scopedCards.filter(isCardStudied);
   const hasStarted = studiedCards.length > 0;
   const scopedDueCount = scopedCards.filter((c) => !c.mastered || c.nextReviewAt <= now).length;
   const masteredCards = scopedCards.filter((c) => c.mastered).length;
   const reviewedToday = scopedCards.filter((c) => (c.lastReviewedAt || 0) >= todayStart).length;
 
   // Compute accurate real-time retention strictly for cards that have actually started being memorized
-  const retentionPct =
-    !hasStarted
-      ? 0
-      : Math.round(
-          studiedCards.reduce((sum, c) => {
-            const base = c.mastered ? 76 + Math.min(24, c.reviewStage * 5) : 38 + c.reviewStage * 8;
-            const overdueHours = Math.max(0, (now - c.nextReviewAt) / (3600 * 1000));
-            const decay = overdueHours > 0 ? Math.min(48, Math.round(Math.log1p(overdueHours) * 11)) : 0;
-            return sum + Math.max(12, Math.min(100, base - decay));
-          }, 0) / studiedCards.length
-        );
+  const retentionPct = computeScopeRetention(scopedCards, now);
 
   const yFromPct = (pct: number) => Math.round(38 - (Math.max(0, Math.min(100, pct)) / 100) * 32);
   const yNow = yFromPct(retentionPct);
@@ -97,10 +110,10 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
     totalCards === 0
       ? `提示：「${scopeTitle}」尚未导入卡片`
       : !hasStarted
-      ? `提示：已有 ${totalCards} 句，开始背诵即启动追踪`
+      ? `提示：已有 ${totalCards} 句，挖空默背或朗读即自动追踪`
       : scopedDueCount > 0
-      ? `今日巩固 ${reviewedToday} 句 · 还有 ${scopedDueCount} 句待复习`
-      : `今日巩固 ${reviewedToday} 句 · 记忆保持良好`;
+      ? `今日已练 ${reviewedToday} 句 · 还有 ${scopedDueCount} 句待巩固`
+      : `今日已练 ${reviewedToday} 句 · 记忆保持良好`;
 
   return (
     <div className="flex-1 overflow-y-auto no-scrollbar px-4 pb-24 space-y-3.5">
@@ -199,6 +212,63 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
           </div>
         </button>
       </div>
+
+      {/* Global Quick Search Across All Decks & Cards */}
+      {cards.length > 0 && (
+        <div className="space-y-2">
+          <div className="relative">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="全局搜索知识点、批注或章节..."
+              className="w-full px-3.5 py-2 pr-8 rounded-2xl ice-card text-xs focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs app-text-3 px-1"
+              >
+                ×
+              </button>
+            )}
+          </div>
+          {searchQuery.trim() && (
+            <div className="ice-card rounded-2xl p-2.5 space-y-1.5 max-h-60 overflow-y-auto no-scrollbar text-xs">
+              <div className="flex items-center justify-between px-1 text-[11px] app-text-3">
+                <span>找到 {searchResults.length} 条匹配句卡</span>
+                <span>点击直达卡组</span>
+              </div>
+              {searchResults.length === 0 ? (
+                <div className="py-4 text-center app-text-3">未找到包含「{searchQuery.trim()}」的知识点</div>
+              ) : (
+                searchResults.map(({ card, deckTitle, subjectName }) => (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      onOpenDeck(card.deckId);
+                    }}
+                    className="w-full text-left p-2.5 rounded-xl ice-surface-2 hover:opacity-90 transition space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[10px] app-text-3">
+                      <span className="truncate">
+                        {subjectName} · {deckTitle}
+                      </span>
+                      <span className="shrink-0 app-ice">
+                        {card.mastered ? '已熟记' : (card.practiceCount || 0) > 0 ? `已练${card.practiceCount}次` : '未开始'}
+                      </span>
+                    </div>
+                    <div className="line-clamp-2 text-[12px] leading-5 app-text">{card.text}</div>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Gooey Subject Bar + Expand All Categories Button */}
       <div className="flex items-center gap-2">

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { SwitchMaterialId } from '../types';
 
 export interface MaterialMeta {
@@ -335,6 +335,7 @@ export const MaterialSwitch: React.FC<MaterialSwitchProps> = ({
   syncNightWithPosition = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [webglUnavailable, setWebglUnavailable] = useState(false);
   const nightRef = useRef({ nightMode, syncNightWithPosition });
   nightRef.current = { nightMode, syncNightWithPosition };
   const stateRef = useRef({
@@ -378,7 +379,10 @@ export const MaterialSwitch: React.FC<MaterialSwitchProps> = ({
       premultipliedAlpha: false,
       preserveDrawingBuffer: true,
     });
-    if (!gl) return;
+    if (!gl) {
+      setWebglUnavailable(true);
+      return;
+    }
 
     const compile = (type: number, src: string) => {
       const s = gl.createShader(type)!;
@@ -387,9 +391,11 @@ export const MaterialSwitch: React.FC<MaterialSwitchProps> = ({
       return s;
     };
 
+    const vs = compile(gl.VERTEX_SHADER, VS_SRC);
+    const fs = compile(gl.FRAGMENT_SHADER, FS_SRC);
     const prog = gl.createProgram()!;
-    gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS_SRC));
-    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS_SRC));
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
     gl.linkProgram(prog);
     gl.useProgram(prog);
 
@@ -473,6 +479,16 @@ export const MaterialSwitch: React.FC<MaterialSwitchProps> = ({
     renderOnceRef.current = drawFrame;
 
     return () => {
+      try {
+        gl.deleteTexture(tex);
+        if (buf) gl.deleteBuffer(buf);
+        gl.deleteProgram(prog);
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+      } catch {
+        // ignore cleanup errors
+      }
       glCtxRef.current = null;
     };
   }, []);
@@ -562,12 +578,40 @@ export const MaterialSwitch: React.FC<MaterialSwitchProps> = ({
       style={{ width: `${dims.cssW}px`, height: `${dims.cssH}px` }}
       className="relative rounded-full overflow-hidden p-0 border-0 cursor-pointer shrink-0 active:scale-[0.97] transition-transform"
     >
-      <canvas
-        ref={canvasRef}
-        width={dims.cw}
-        height={dims.ch}
-        className="w-full h-full block rounded-full"
-      />
+      {webglUnavailable ? (
+        <div
+          className="w-full h-full relative rounded-full bg-cover bg-center transition-all duration-300"
+          style={{
+            backgroundImage: `url(/materials/track_${material}.jpg)`,
+            filter: (syncNightWithPosition ? checked : nightMode)
+              ? 'brightness(0.58) saturate(0.85)'
+              : 'none',
+          }}
+        >
+          <span
+            className="absolute top-1/2 -translate-y-1/2 rounded-full transition-all duration-300 shadow-md"
+            style={{
+              width: `${Math.round(dims.cssH * 0.78)}px`,
+              height: `${Math.round(dims.cssH * 0.78)}px`,
+              left: checked
+                ? `${dims.cssW - Math.round(dims.cssH * 0.78) - 4}px`
+                : '4px',
+              background:
+                meta.knobType === 'inkbead' || meta.knobType === 'pebble'
+                  ? 'radial-gradient(circle at 35% 30%, #4b5563, #111827)'
+                  : 'radial-gradient(circle at 32% 28%, rgba(255,255,255,0.92), rgba(220,235,248,0.55) 60%, rgba(160,185,210,0.45))',
+              border: '1px solid rgba(255,255,255,0.65)',
+            }}
+          />
+        </div>
+      ) : (
+        <canvas
+          ref={canvasRef}
+          width={dims.cw}
+          height={dims.ch}
+          className="w-full h-full block rounded-full"
+        />
+      )}
       {/* Crisp recessed glass bezel overlay: cleanly seals the perimeter with ZERO white fringe */}
       <span
         aria-hidden="true"

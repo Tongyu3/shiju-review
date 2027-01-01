@@ -1,8 +1,32 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { AiExtractConfig, StudyCard, StudyDeck, SubjectSpace, TtsConfig } from '../types';
+import type {
+  AiExtractConfig,
+  ClozeDifficulty,
+  ReviewRating,
+  StudyCard,
+  StudyDeck,
+  StudioDeckPrefs,
+  SubjectSpace,
+  TtsConfig,
+} from '../types';
+import {
+  buildClickableSplitTokens,
+  distributeClozeTermsForSplit,
+  EN_STOPWORDS,
+  extractLocalKeywords,
+  findSmartSplitPoints,
+  findSplitKeywordConflict,
+  pickDefaultSplitIndex,
+  segmentNaturalWords,
+  ZH_STOPWORDS,
+} from '../services/cardSplitter';
 import { exportDeckDocument } from '../services/exportService';
 import { extractSmartClozeBatch } from '../services/llmService';
-import { speakCardSentence, stopAllPlayback } from '../services/ttsService';
+import {
+  notifyPlaybackPreempted,
+  speakCardSentence,
+  stopAllPlayback,
+} from '../services/ttsService';
 import {
   IconArrowDown,
   IconArrowUp,
@@ -11,34 +35,15 @@ import {
   IconExport,
   IconEyeOff,
   IconMerge,
+  IconNext,
   IconPlay,
   IconPlus,
+  IconPrev,
   IconSparkle,
   IconSpeaker,
   IconSplit,
   IconTrash,
 } from './Icons';
-
-const ZH_STOPWORDS = new Set([
-  '又称', '称为', '是指', '就是', '即是', '即为', '而是', '不是', '也是', '都是', '也是', '属于',
-  '包括', '分为', '具有', '拥有', '存在', '进行', '通过', '采用', '利用', '根据', '按照', '基于',
-  '以及', '或者', '并且', '而且', '同时', '因此', '所以', '由于', '因为', '但是', '然而', '虽然',
-  '如果', '只要', '只有', '不仅', '而且', '一方面', '另一方面', '其中', '之一', '一种', '一个',
-  '一些', '主要', '基本', '一般', '通常', '往往', '常常', '总是', '必须', '应当', '应该', '需要',
-  '可以', '能够', '可能', '容易', '关于', '对于', '针对', '围绕', '沿着', '随着', '作为', '成为',
-  '人们', '人类', '个体', '自己', '自身', '我们', '他们', '它们', '这个', '那个', '这些', '那些',
-  '这种', '那种', '某种', '各种', '所有', '一切', '任何', '每个', '方面', '过程', '阶段', '程度',
-  '作用', '意义', '特点', '特征', '表现', '内容', '形式', '方式', '方法', '问题', '现象', '关系',
-  '是在', '是的', '中的', '上的', '下的', '内的', '外的', '之间', '之内', '之外', '以上', '以下',
-]);
-
-const EN_STOPWORDS = new Set([
-  'the', 'and', 'for', 'that', 'this', 'with', 'from', 'are', 'was', 'were', 'been', 'being',
-  'have', 'has', 'had', 'not', 'but', 'what', 'when', 'where', 'which', 'who', 'will', 'would',
-  'can', 'could', 'should', 'may', 'might', 'must', 'into', 'onto', 'upon', 'about', 'after',
-  'before', 'between', 'through', 'during', 'under', 'over', 'such', 'than', 'then', 'there',
-  'their', 'they', 'them', 'these', 'those', 'also', 'very', 'more', 'most', 'only', 'just',
-]);
 
 interface SegmentToken {
   text: string;
@@ -48,59 +53,11 @@ interface SegmentToken {
   isStopword: boolean;
 }
 
-function segmentNaturalWords(text: string, isEnglish: boolean): string[] {
-  if (isEnglish) {
-    return text.match(/[A-Za-z0-9'-]+|[^A-Za-z0-9'-]+/g) || [text];
-  }
-
-  // Use native ICU Chinese word segmenter (Chrome / Android WebView / Safari / iOS)
-  const IntlAny = Intl as unknown as {
-    Segmenter?: new (
-      locale: string,
-      opts: { granularity: 'word' | 'grapheme' | 'sentence' }
-    ) => { segment: (s: string) => Iterable<{ segment: string; isWordLike?: boolean }> };
-  };
-
-  if (typeof IntlAny.Segmenter === 'function') {
-    const seg = new IntlAny.Segmenter('zh-CN', { granularity: 'word' });
-    const raw: Array<{ text: string; isWord: boolean }> = [];
-    for (const part of seg.segment(text)) {
-      raw.push({ text: part.segment, isWord: Boolean(part.isWordLike) });
-    }
-
-    // Merge short adjacent academic compound nouns (e.g. "人内"+"传播" -> "人内传播", "信息"+"交流" -> "信息交流")
-    // while NEVER merging across stopwords ("又称", "是指", "的", "是", "等") or punctuation!
-    const merged: string[] = [];
-    let i = 0;
-    while (i < raw.length) {
-      const cur = raw[i];
-      const curIsContent =
-        cur.isWord &&
-        /^[\u4e00-\u9fa5]{2,3}$/.test(cur.text) &&
-        !ZH_STOPWORDS.has(cur.text);
-
-      if (curIsContent && i + 1 < raw.length) {
-        const nxt = raw[i + 1];
-        const nxtIsContent =
-          nxt.isWord &&
-          /^[\u4e00-\u9fa5]{2}$/.test(nxt.text) &&
-          !ZH_STOPWORDS.has(nxt.text) &&
-          cur.text.length + nxt.text.length <= 4;
-
-        if (nxtIsContent) {
-          merged.push(cur.text + nxt.text);
-          i += 2;
-          continue;
-        }
-      }
-      merged.push(cur.text);
-      i += 1;
-    }
-    return merged;
-  }
-
-  // Fallback for very old runtimes without Intl.Segmenter
-  return text.match(/[\u4e00-\u9fa5]{2,3}|[A-Za-z0-9]+|[^\u4e00-\u9fa5A-Za-z0-9]+|[\u4e00-\u9fa5]/g) || [text];
+export interface CardSplitPayload {
+  part1Text: string;
+  part2Text: string;
+  part1ClozeTerms: string[];
+  part2ClozeTerms: string[];
 }
 
 interface StudioViewProps {
@@ -110,14 +67,18 @@ interface StudioViewProps {
   aiConfig: AiExtractConfig;
   ttsConfig: TtsConfig;
   ebbinghausIntervals: number[];
+  deckPrefs?: StudioDeckPrefs;
+  onUpdateDeckPrefs: (deckId: string, prefs: StudioDeckPrefs) => void;
   onUpdateCard: (card: StudyCard) => void;
+  onRateCard: (cardId: string, rating: ReviewRating) => void;
+  onRecordPractice: (cardIds: string[], source: 'cloze' | 'audio') => void;
   onBatchUpdateCloze: (updates: Record<string, string[]>) => void;
   onOpenAiConfig: () => void;
   onAddCard: (text: string, chapterTitle: string, note: string) => void;
   onDeleteCard: (cardId: string) => void;
   onMoveCard: (cardId: string, dir: -1 | 1) => void;
   onMergeCards: (firstId: string, secondId: string) => void;
-  onSplitCard: (cardId: string) => void;
+  onSplitCard: (cardId: string, payload: CardSplitPayload) => void;
   onOpenAddSubcat: () => void;
   onSpeakFiltered: (cardIds: string[]) => void;
 }
@@ -129,7 +90,11 @@ export const StudioView: React.FC<StudioViewProps> = ({
   aiConfig,
   ttsConfig,
   ebbinghausIntervals,
+  deckPrefs,
+  onUpdateDeckPrefs,
   onUpdateCard,
+  onRateCard,
+  onRecordPractice,
   onBatchUpdateCloze,
   onOpenAiConfig,
   onAddCard,
@@ -140,11 +105,61 @@ export const StudioView: React.FC<StudioViewProps> = ({
   onOpenAddSubcat,
   onSpeakFiltered,
 }) => {
-  const [filterMode, setFilterMode] = useState<'all' | 'unmastered' | 'cloze'>('all');
-  const [chapterFilter, setChapterFilter] = useState<string>('全部章节');
-  const [clozeDifficulty, setClozeDifficulty] = useState<'off' | 'low' | 'medium' | 'high'>('medium');
+  const [filterMode, setFilterMode] = useState<'all' | 'unmastered' | 'cloze'>(
+    deckPrefs?.filterMode || 'all'
+  );
+  const [chapterFilter, setChapterFilter] = useState<string>(
+    deckPrefs?.chapterFilter || '全部章节'
+  );
+  const [clozeDifficulty, setClozeDifficulty] = useState<ClozeDifficulty>(
+    deckPrefs?.clozeDifficulty || 'medium'
+  );
+  const [searchQuery, setSearchQuery] = useState('');
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [showChapterPicker, setShowChapterPicker] = useState(false);
+
+  // Full-screen Focused Flashcard Recitation Mode (locked queue snapshot so rating 'mastered' NEVER skips cards!)
+  const [focusModeOpen, setFocusModeOpen] = useState(false);
+  const [focusQueueIds, setFocusQueueIds] = useState<string[]>([]);
+  const [focusIndex, setFocusIndex] = useState(0);
+  const [focusShowAll, setFocusShowAll] = useState(false);
+  const [focusSummary, setFocusSummary] = useState<{
+    mastered: number;
+    fuzzy: number;
+    forgot: number;
+    retryIds: string[];
+  } | null>(null);
+  const focusTalliesRef = useRef<{ mastered: number; fuzzy: number; forgot: number; retryIds: string[] }>({
+    mastered: 0,
+    fuzzy: 0,
+    forgot: 0,
+    retryIds: [],
+  });
+  const lastDeckIdRef = useRef<string>(deck?.id || '');
+
+  // Restore saved prefs when switching to a different deck
+  useEffect(() => {
+    const nextDeckId = deck?.id || '';
+    if (nextDeckId && nextDeckId !== lastDeckIdRef.current) {
+      lastDeckIdRef.current = nextDeckId;
+      setFilterMode(deckPrefs?.filterMode || 'all');
+      setChapterFilter(deckPrefs?.chapterFilter || '全部章节');
+      setClozeDifficulty(deckPrefs?.clozeDifficulty || 'medium');
+      setSearchQuery('');
+      setFocusModeOpen(false);
+      setFocusIndex(0);
+    }
+  }, [deck?.id]);
+
+  // Persist prefs whenever user adjusts filter / cloze difficulty
+  const persistPrefs = (patch: Partial<StudioDeckPrefs>) => {
+    if (!deck) return;
+    onUpdateDeckPrefs(deck.id, {
+      clozeDifficulty: patch.clozeDifficulty ?? clozeDifficulty,
+      filterMode: patch.filterMode ?? filterMode,
+      chapterFilter: patch.chapterFilter ?? chapterFilter,
+    });
+  };
 
   // LLM Smart Cloze extraction state
   const [isAiClozing, setIsAiClozing] = useState(false);
@@ -157,9 +172,16 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const inlineSpeakSessionRef = useRef(0);
 
   useEffect(() => {
+    const onPreempt = (ev: Event) => {
+      const src = (ev as CustomEvent<{ source?: string }>).detail?.source;
+      if (src !== 'studio') {
+        inlineSpeakSessionRef.current += 1;
+        setSpeakingCardId(null);
+      }
+    };
+    window.addEventListener('shiju-playback-preempted', onPreempt);
     return () => {
-      inlineSpeakSessionRef.current += 1;
-      stopAllPlayback();
+      window.removeEventListener('shiju-playback-preempted', onPreempt);
     };
   }, []);
 
@@ -172,6 +194,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
       return;
     }
 
+    notifyPlaybackPreempted('studio');
     const sessionId = ++inlineSpeakSessionRef.current;
     const voiceName =
       ttsConfig.voices.find((v) => v.id === ttsConfig.activeVoiceId)?.name || '当前音色';
@@ -189,6 +212,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
         },
       });
       if (inlineSpeakSessionRef.current !== sessionId) return;
+      onRecordPractice([card.id], 'audio');
       if (res.breezeError) {
         setInlineAudioStatus(`外接音色未连通(${res.breezeError})，已用系统语音读完`);
       } else {
@@ -220,6 +244,131 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [showExport, setShowExport] = useState(false);
   const [exportNotes, setExportNotes] = useState(true);
   const [exportMaskCloze, setExportMaskCloze] = useState(false);
+
+  // Interactive Card Split Modal state (user picks exact split position + auto cloze preservation)
+  const [splittingCard, setSplittingCard] = useState<StudyCard | null>(null);
+  const [splitIndex, setSplitIndex] = useState(0);
+  const [splitAutoFillCloze, setSplitAutoFillCloze] = useState(true);
+  const [splitPart1Terms, setSplitPart1Terms] = useState<string[]>([]);
+  const [splitPart2Terms, setSplitPart2Terms] = useState<string[]>([]);
+  const [splitPart1Input, setSplitPart1Input] = useState('');
+  const [splitPart2Input, setSplitPart2Input] = useState('');
+  const [splitAiLoading, setSplitAiLoading] = useState(false);
+  const [splitAiMsg, setSplitAiMsg] = useState<string | null>(null);
+  const splitAiReqIdRef = useRef(0);
+
+  const clearRevealedForCard = (cardId: string) => {
+    setRevealedKeys((prev) => {
+      const prefix = `${cardId}_`;
+      let changed = false;
+      const next: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (k.startsWith(prefix)) {
+          changed = true;
+        } else {
+          next[k] = v;
+        }
+      }
+      return changed ? next : prev;
+    });
+  };
+
+  const closeSplitter = () => {
+    splitAiReqIdRef.current += 1;
+    setSplittingCard(null);
+    setSplitAiLoading(false);
+    setSplitAiMsg(null);
+    setSplitPart1Input('');
+    setSplitPart2Input('');
+  };
+
+  const openSplitter = (card: StudyCard) => {
+    const cleanLen = card.text.trim().length;
+    if (cleanLen < 6) {
+      setAiClozeStatus('该卡片字数过短，无需拆分');
+      return;
+    }
+    splitAiReqIdRef.current += 1;
+    const defaultIdx = pickDefaultSplitIndex(card.text, card.clozeTerms);
+    const p1 = card.text.slice(0, defaultIdx).trim();
+    const p2 = card.text.slice(defaultIdx).trim();
+    const alloc = distributeClozeTermsForSplit(card.clozeTerms, p1, p2, {
+      autoFillMissing: true,
+    });
+    setSplittingCard(card);
+    setSplitIndex(defaultIdx);
+    setSplitAutoFillCloze(true);
+    setSplitPart1Terms(alloc.part1Terms);
+    setSplitPart2Terms(alloc.part2Terms);
+    setSplitPart1Input('');
+    setSplitPart2Input('');
+    setSplitAiMsg(null);
+    setSplitAiLoading(false);
+  };
+
+  const applySplitIndexChange = (nextIdx: number, autoFill = splitAutoFillCloze) => {
+    if (!splittingCard) return;
+    splitAiReqIdRef.current += 1;
+    setSplitAiLoading(false);
+    const clamped = Math.max(1, Math.min(splittingCard.text.length - 1, nextIdx));
+    setSplitIndex(clamped);
+    const p1 = splittingCard.text.slice(0, clamped).trim();
+    const p2 = splittingCard.text.slice(clamped).trim();
+    const alloc = distributeClozeTermsForSplit(splittingCard.clozeTerms, p1, p2, {
+      autoFillMissing: autoFill,
+    });
+    setSplitPart1Terms(alloc.part1Terms);
+    setSplitPart2Terms(alloc.part2Terms);
+    setSplitAiMsg(null);
+  };
+
+  const runAiClozeForSplitPreview = async () => {
+    if (!splittingCard) return;
+    if (!aiConfig.apiUrl.trim() || !aiConfig.apiKey.trim()) {
+      setSplitAiMsg('尚未配置大模型 API，当前已自动使用本地分词提取关键词');
+      return;
+    }
+    const p1 = splittingCard.text.slice(0, splitIndex).trim();
+    const p2 = splittingCard.text.slice(splitIndex).trim();
+    if (!p1 || !p2) return;
+    const reqId = ++splitAiReqIdRef.current;
+    setSplitAiLoading(true);
+    setSplitAiMsg('大模型正在为拆分后的两张卡精准划重点...');
+    try {
+      const res = await extractSmartClozeBatch(
+        [
+          { id: 'split_p1', text: p1 },
+          { id: 'split_p2', text: p2 },
+        ],
+        aiConfig.apiUrl,
+        aiConfig.apiKey,
+        aiConfig.model
+      );
+      if (splitAiReqIdRef.current !== reqId) return;
+      if (res.split_p1 && res.split_p1.length > 0) {
+        const valid1 = res.split_p1.filter((t) => t && p1.includes(t));
+        if (valid1.length > 0) {
+          setSplitPart1Terms((prev) => Array.from(new Set([...prev, ...valid1])));
+        }
+      }
+      if (res.split_p2 && res.split_p2.length > 0) {
+        const valid2 = res.split_p2.filter((t) => t && p2.includes(t));
+        if (valid2.length > 0) {
+          setSplitPart2Terms((prev) => Array.from(new Set([...prev, ...valid2])));
+        }
+      }
+      setSplitAiMsg('已完成 AI 考点划词，点击词条可增删');
+    } catch (err) {
+      if (splitAiReqIdRef.current !== reqId) return;
+      setSplitAiMsg(
+        `AI 划词失败（${err instanceof Error ? err.message : '网络异常'}），已保留自动分配词条`
+      );
+    } finally {
+      if (splitAiReqIdRef.current === reqId) {
+        setSplitAiLoading(false);
+      }
+    }
+  };
 
   // Long-press on any card directly opens the editor
   const cardLongPressTimer = useRef<number | null>(null);
@@ -266,15 +415,24 @@ export const StudioView: React.FC<StudioViewProps> = ({
   );
 
   const filteredCards = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     return sortedCards.filter((c) => {
       if (chapterFilter !== '全部章节' && (c.chapterTitle || '未分章节') !== chapterFilter) {
         return false;
       }
       if (filterMode === 'unmastered' && c.mastered) return false;
       if (filterMode === 'cloze' && c.clozeTerms.length === 0) return false;
+      if (
+        q &&
+        !c.text.toLowerCase().includes(q) &&
+        !c.note.toLowerCase().includes(q) &&
+        !(c.chapterTitle || '').toLowerCase().includes(q)
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [sortedCards, filterMode, chapterFilter]);
+  }, [sortedCards, filterMode, chapterFilter, searchQuery]);
 
   const openEditor = (card: StudyCard) => {
     setEditingCard(card);
@@ -355,8 +513,8 @@ export const StudioView: React.FC<StudioViewProps> = ({
    *    academic compound-noun merging + strict stopword exclusion (NEVER splits words in half,
    *    NEVER masks "又称/是指/是/的/等"!).
    */
-  const renderClozeText = (card: StudyCard) => {
-    if (clozeDifficulty === 'off') return card.text;
+  const renderClozeText = (card: StudyCard, forceRevealAll = false) => {
+    if (clozeDifficulty === 'off' || forceRevealAll) return card.text;
 
     const isEnglish = (card.text.match(/[a-zA-Z]/g)?.length || 0) > card.text.length * 0.45;
     const orderedTerms = card.clozeTerms.filter((t) => t && card.text.includes(t));
@@ -469,7 +627,16 @@ export const StudioView: React.FC<StudioViewProps> = ({
       return (
         <span
           key={key}
-          onClick={() => setRevealedKeys((prev) => ({ ...prev, [key]: !prev[key] }))}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            const nextVal = !isRevealed;
+            setRevealedKeys((prev) => ({ ...prev, [key]: nextVal }));
+            // Automatically log passive active-recall practice when student checks a hidden blank!
+            if (nextVal) {
+              onRecordPractice([card.id], 'cloze');
+            }
+          }}
           className={`cloze-chip ${isRevealed ? 'cloze-revealed' : 'cloze-hidden'}`}
         >
           {tok.text}
@@ -496,21 +663,66 @@ export const StudioView: React.FC<StudioViewProps> = ({
             {activeSubject.name} · {deck.subcategory} · 共 {sortedCards.length} 卡
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowExport(true)}
-          className="px-3 py-1.5 rounded-xl app-ink-soft text-xs font-semibold flex items-center gap-1.5 shrink-0"
-        >
-          <IconExport className="w-3.5 h-3.5" />
-          <span>排版导出</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {filteredCards.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setFocusQueueIds(filteredCards.map((c) => c.id));
+                setFocusIndex(0);
+                setFocusShowAll(false);
+                setFocusSummary(null);
+                focusTalliesRef.current = { mastered: 0, fuzzy: 0, forgot: 0, retryIds: [] };
+                setFocusModeOpen(true);
+              }}
+              className="px-2.5 py-1.5 rounded-xl app-ice-soft text-xs font-semibold flex items-center gap-1 shrink-0"
+              title="进入沉浸单卡专注背诵模式"
+            >
+              <IconSparkle className="w-3.5 h-3.5" />
+              <span>专注刷卡</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowExport(true)}
+            className="px-2.5 py-1.5 rounded-xl app-ink-soft text-xs font-semibold flex items-center gap-1 shrink-0"
+          >
+            <IconExport className="w-3.5 h-3.5" />
+            <span>导出</span>
+          </button>
+        </div>
       </div>
+
+      {/* Inline Deck Search Bar */}
+      {sortedCards.length > 3 && (
+        <div className="relative">
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={`在《${deck.title}》中搜索关键词或批注...`}
+            className="w-full px-3 py-1.5 pr-7 rounded-xl ice-card text-xs focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-xs app-text-3 px-1"
+            >
+              ×
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Quick Filters (Flex-Wrap: Zero Clipping) */}
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         <button
           type="button"
-          onClick={() => setFilterMode('all')}
+          onClick={() => {
+            setFilterMode('all');
+            persistPrefs({ filterMode: 'all' });
+          }}
           className={`px-2.5 py-1 rounded-full font-medium transition ${
             filterMode === 'all' ? 'app-ink-bg' : 'ice-card app-text-2'
           }`}
@@ -519,7 +731,10 @@ export const StudioView: React.FC<StudioViewProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setFilterMode('unmastered')}
+          onClick={() => {
+            setFilterMode('unmastered');
+            persistPrefs({ filterMode: 'unmastered' });
+          }}
           className={`px-2.5 py-1 rounded-full font-medium transition ${
             filterMode === 'unmastered' ? 'app-ink-bg' : 'ice-card app-text-2'
           }`}
@@ -528,7 +743,10 @@ export const StudioView: React.FC<StudioViewProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setFilterMode('cloze')}
+          onClick={() => {
+            setFilterMode('cloze');
+            persistPrefs({ filterMode: 'cloze' });
+          }}
           className={`px-2.5 py-1 rounded-full font-medium transition ${
             filterMode === 'cloze' ? 'app-ink-bg' : 'ice-card app-text-2'
           }`}
@@ -574,6 +792,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   onClick={() => {
                     setClozeDifficulty(opt.key);
                     setRevealedKeys({});
+                    persistPrefs({ clozeDifficulty: opt.key });
                   }}
                   className={`px-2 py-0.5 rounded-full font-medium transition ${
                     clozeDifficulty === opt.key ? 'app-ink-bg font-semibold' : 'app-text-2'
@@ -692,8 +911,12 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onSplitCard(card.id)}
-                      title="拆分为两张小卡"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openSplitter(card);
+                      }}
+                      title="自定义位置拆分为两张小卡"
                       className="hover:opacity-75"
                     >
                       <IconSplit className="w-3.5 h-3.5" />
@@ -728,31 +951,70 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 <p className="text-[13px] leading-6 break-words">{renderClozeText(card)}</p>
 
                 <div className="pt-1.5 border-t app-hairline flex items-center justify-between gap-2 text-xs">
-                  <span className="app-text-3 truncate">
-                    {card.note ? `批注：${card.note}` : '点击编辑可添加批注或关键词挖空'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextMastered = !card.mastered;
-                      const intervals =
-                        ebbinghausIntervals.length > 0 ? ebbinghausIntervals : [1, 2, 4, 7, 15, 30];
-                      const nextStage = nextMastered
-                        ? Math.min(intervals.length - 1, card.reviewStage + 1)
-                        : 0;
-                      onUpdateCard({
-                        ...card,
-                        mastered: nextMastered,
-                        reviewStage: nextStage,
-                        nextReviewAt: Date.now() + intervals[nextStage] * 86400 * 1000,
-                      });
-                    }}
-                    className={`px-2 py-0.5 rounded-md font-medium shrink-0 ${
-                      card.mastered ? 'app-ice-soft' : 'app-amber-soft'
-                    }`}
+                  <div className="min-w-0 flex items-center gap-1.5">
+                    {(card.practiceCount || 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-md ice-surface-2 text-[10px] app-text-2 shrink-0">
+                        已练{card.practiceCount}次
+                      </span>
+                    )}
+                    <span className="app-text-3 truncate text-[11px]">
+                      {card.note ? `批注：${card.note}` : '点挖空核对自动记次'}
+                    </span>
+                  </div>
+                  <div
+                    className="flex items-center gap-1 shrink-0"
+                    onPointerDown={(e) => e.stopPropagation()}
                   >
-                    {card.mastered ? '已熟记' : '未掌握'}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRateCard(card.id, 'forgot');
+                      }}
+                      className={`px-1.5 py-0.5 rounded-md text-[11px] font-medium transition ${
+                        !card.mastered && card.lastRating === 'forgot'
+                          ? 'bg-red-500/15 text-red-500 font-semibold'
+                          : 'ice-surface-2 app-text-3'
+                      }`}
+                    >
+                      忘了
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRateCard(card.id, 'fuzzy');
+                      }}
+                      className={`px-1.5 py-0.5 rounded-md text-[11px] font-medium transition ${
+                        !card.mastered && card.lastRating === 'fuzzy'
+                          ? 'app-amber-soft font-semibold'
+                          : 'ice-surface-2 app-text-3'
+                      }`}
+                    >
+                      模糊
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRateCard(card.id, 'mastered');
+                      }}
+                      title={
+                        card.mastered
+                          ? `已熟记（第 ${card.reviewStage + 1} 阶段），再次点击可巩固并推进下一周期`
+                          : '标记记牢，进入艾宾浩斯抗遗忘周期'
+                      }
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition ${
+                        card.mastered ? 'app-ice-soft font-semibold' : 'ice-surface-2 app-text-2'
+                      }`}
+                    >
+                      {card.mastered
+                        ? card.nextReviewAt <= Date.now()
+                          ? '再巩固 ✓'
+                          : `记牢·${ebbinghausIntervals[Math.min(card.reviewStage, Math.max(0, ebbinghausIntervals.length - 1))] || 1}天`
+                        : '记牢'}
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -812,6 +1074,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 type="button"
                 onClick={() => {
                   setChapterFilter('全部章节');
+                  persistPrefs({ chapterFilter: '全部章节' });
                   setShowChapterPicker(false);
                 }}
                 className={`w-full text-left p-3 rounded-2xl ${
@@ -826,6 +1089,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   type="button"
                   onClick={() => {
                     setChapterFilter(ch);
+                    persistPrefs({ chapterFilter: ch });
                     setShowChapterPicker(false);
                   }}
                   className={`w-full text-left p-3 rounded-2xl flex items-center justify-between ${
@@ -946,6 +1210,9 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 type="button"
                 onClick={() => {
                   if (!editText.trim()) return;
+                  if (editText.trim() !== editingCard.text) {
+                    clearRevealedForCard(editingCard.id);
+                  }
                   onUpdateCard({
                     ...editingCard,
                     text: editText.trim(),
@@ -1022,6 +1289,690 @@ export const StudioView: React.FC<StudioViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Full-Screen Focused Flashcard Recitation Mode (Locked Queue Snapshot + Round Summary) */}
+      {focusModeOpen && (() => {
+        const cardById = new Map(sortedCards.map((c) => [c.id, c]));
+        const focusCards = focusQueueIds
+          .map((id) => cardById.get(id))
+          .filter((c): c is StudyCard => Boolean(c));
+
+        if (focusCards.length === 0) {
+          return null;
+        }
+
+        if (focusSummary) {
+          const total = focusSummary.mastered + focusSummary.fuzzy + focusSummary.forgot;
+          return (
+            <div className="fixed inset-0 z-[70] app-bg flex flex-col">
+              <div
+                className="px-4 pb-2 flex items-center justify-between text-xs shrink-0 border-b app-hairline"
+                style={{ paddingTop: 'calc(var(--safe-top, 0px) + 12px)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFocusSummary(null);
+                    setFocusModeOpen(false);
+                  }}
+                  className="px-2.5 py-1 rounded-lg ice-card app-text-2 font-medium"
+                >
+                  返回拼卡
+                </button>
+                <div className="font-semibold">本轮专注背诵完成</div>
+                <span className="w-12" />
+              </div>
+
+              <div className="flex-1 flex flex-col items-center justify-center px-6 text-center space-y-5">
+                <div className="w-14 h-14 rounded-3xl app-ice-soft flex items-center justify-center">
+                  <IconSparkle className="w-7 h-7" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-lg font-semibold">本轮共刷完 {total} 张卡片</h3>
+                  <p className="text-xs app-text-2">所有练习与记忆评级已同步写入艾宾浩斯遗忘曲线</p>
+                </div>
+                <div className="w-full max-w-xs grid grid-cols-3 gap-2.5 text-xs">
+                  <div className="p-3 rounded-2xl ice-card">
+                    <div className="text-lg font-bold app-ice">{focusSummary.mastered}</div>
+                    <div className="app-text-3 mt-0.5">记牢</div>
+                  </div>
+                  <div className="p-3 rounded-2xl ice-card">
+                    <div className="text-lg font-bold app-amber">{focusSummary.fuzzy}</div>
+                    <div className="app-text-3 mt-0.5">模糊</div>
+                  </div>
+                  <div className="p-3 rounded-2xl ice-card">
+                    <div className="text-lg font-bold text-red-500">{focusSummary.forgot}</div>
+                    <div className="app-text-3 mt-0.5">需重练</div>
+                  </div>
+                </div>
+                <div className="w-full max-w-xs space-y-2 text-xs pt-2">
+                  {focusSummary.retryIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFocusQueueIds(focusSummary.retryIds);
+                        setFocusIndex(0);
+                        setFocusShowAll(false);
+                        setFocusSummary(null);
+                        focusTalliesRef.current = { mastered: 0, fuzzy: 0, forgot: 0, retryIds: [] };
+                      }}
+                      className="w-full py-3 rounded-2xl app-ink-bg font-semibold"
+                    >
+                      只复刷忘了与模糊（{focusSummary.retryIds.length} 张）
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFocusIndex(0);
+                      setFocusShowAll(false);
+                      setFocusSummary(null);
+                      focusTalliesRef.current = { mastered: 0, fuzzy: 0, forgot: 0, retryIds: [] };
+                    }}
+                    className="w-full py-2.5 rounded-2xl app-ice-soft font-medium"
+                  >
+                    全部再来一轮（{focusCards.length} 张）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFocusSummary(null);
+                      setFocusModeOpen(false);
+                    }}
+                    className="w-full py-2.5 rounded-2xl ice-surface-2 app-text-2 font-medium"
+                  >
+                    回到拼卡列表
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        }
+
+        const safeIdx = Math.min(focusIndex, focusCards.length - 1);
+        const fCard = focusCards[safeIdx];
+        const advanceFocus = (rating: ReviewRating) => {
+          onRateCard(fCard.id, rating);
+          const tallies = focusTalliesRef.current;
+          if (rating === 'mastered') tallies.mastered += 1;
+          else if (rating === 'fuzzy') {
+            tallies.fuzzy += 1;
+            if (!tallies.retryIds.includes(fCard.id)) tallies.retryIds.push(fCard.id);
+          } else {
+            tallies.forgot += 1;
+            if (!tallies.retryIds.includes(fCard.id)) tallies.retryIds.push(fCard.id);
+          }
+
+          setFocusShowAll(false);
+          if (safeIdx < focusCards.length - 1) {
+            setFocusIndex(safeIdx + 1);
+          } else {
+            setFocusSummary({
+              mastered: tallies.mastered,
+              fuzzy: tallies.fuzzy,
+              forgot: tallies.forgot,
+              retryIds: [...tallies.retryIds],
+            });
+          }
+        };
+        return (
+          <div className="fixed inset-0 z-[70] app-bg flex flex-col">
+            <div
+              className="px-4 pb-2 flex items-center justify-between text-xs shrink-0 border-b app-hairline"
+              style={{ paddingTop: 'calc(var(--safe-top, 0px) + 12px)' }}
+            >
+              <button
+                type="button"
+                onClick={() => setFocusModeOpen(false)}
+                className="px-2.5 py-1 rounded-lg ice-card app-text-2 font-medium"
+              >
+                退出专注
+              </button>
+              <div className="font-semibold">
+                专注刷卡 · {String(safeIdx + 1).padStart(2, '0')} / {String(focusCards.length).padStart(2, '0')}
+              </div>
+              <button
+                type="button"
+                onClick={() => handleInlineSpeakCard(fCard)}
+                className={`px-2.5 py-1 rounded-lg inline-flex items-center gap-1 font-medium ${
+                  speakingCardId === fCard.id ? 'app-ink-bg' : 'app-ice-soft'
+                }`}
+              >
+                <IconSpeaker className="w-3.5 h-3.5" />
+                <span>{speakingCardId === fCard.id ? '停止' : '朗读'}</span>
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto no-scrollbar px-5 py-6 flex flex-col justify-center">
+              <div className="ice-card rounded-3xl p-6 space-y-5 shadow-md">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="px-2.5 py-0.5 rounded-full app-ink-soft truncate">
+                    {fCard.chapterTitle || deck.subcategory}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {(fCard.practiceCount || 0) > 0 && (
+                      <span className="text-[11px] app-text-3">已练 {fCard.practiceCount} 次</span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !focusShowAll;
+                        setFocusShowAll(next);
+                        if (next) onRecordPractice([fCard.id], 'cloze');
+                      }}
+                      className="px-2 py-0.5 rounded-md app-ice-soft text-[11px] font-medium"
+                    >
+                      {focusShowAll ? '重新遮挡' : '核对全文'}
+                    </button>
+                  </div>
+                </div>
+
+                <p className="text-[17px] leading-8 font-medium break-words">
+                  {renderClozeText(fCard, focusShowAll)}
+                </p>
+
+                {fCard.note && (
+                  <div className="p-3 rounded-2xl ice-surface-2 text-xs app-text-2 leading-5">
+                    批注：{fCard.note}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between pt-2 border-t app-hairline text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFocusShowAll(false);
+                      setFocusIndex((safeIdx - 1 + focusCards.length) % focusCards.length);
+                    }}
+                    className="px-3 py-1.5 rounded-xl ice-surface-2 inline-flex items-center gap-1 app-text-2"
+                  >
+                    <IconPrev className="w-3.5 h-3.5" />
+                    <span>上一卡</span>
+                  </button>
+                  <div className="inline-flex items-center p-0.5 rounded-full ice-surface-2 text-[11px]">
+                    {(['low', 'medium', 'high'] as const).map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => {
+                          setClozeDifficulty(lvl);
+                          setRevealedKeys({});
+                          setFocusShowAll(false);
+                          persistPrefs({ clozeDifficulty: lvl });
+                        }}
+                        className={`px-2 py-0.5 rounded-full ${
+                          clozeDifficulty === lvl ? 'app-ink-bg font-semibold' : 'app-text-2'
+                        }`}
+                      >
+                        {lvl === 'low' ? '低' : lvl === 'medium' ? '中' : '高'}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFocusShowAll(false);
+                      setFocusIndex((safeIdx + 1) % focusCards.length);
+                    }}
+                    className="px-3 py-1.5 rounded-xl ice-surface-2 inline-flex items-center gap-1 app-text-2"
+                  >
+                    <span>下一卡</span>
+                    <IconNext className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div
+              className="px-5 pt-3 grid grid-cols-3 gap-2.5 text-xs shrink-0 border-t app-hairline"
+              style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 18px)' }}
+            >
+              <button
+                type="button"
+                onClick={() => advanceFocus('forgot')}
+                className="py-3 rounded-2xl bg-red-500/12 text-red-500 font-semibold flex flex-col items-center gap-0.5 active:scale-95 transition"
+              >
+                <span>忘了</span>
+                <span className="text-[10px] opacity-75">立即重练</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => advanceFocus('fuzzy')}
+                className="py-3 rounded-2xl app-amber-soft font-semibold flex flex-col items-center gap-0.5 active:scale-95 transition"
+              >
+                <span>模糊</span>
+                <span className="text-[10px] opacity-75">短期巩固</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => advanceFocus('mastered')}
+                className="py-3 rounded-2xl app-ink-bg font-semibold flex flex-col items-center gap-0.5 active:scale-95 transition"
+              >
+                <span>记牢 ✓</span>
+                <span className="text-[10px] opacity-80">推进遗忘周期</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Interactive Card Split Sheet (User-Chosen Split Position + Auto Cloze Preservation) */}
+      {splittingCard && (() => {
+        const text = splittingCard.text;
+        const smartPoints = findSmartSplitPoints(text);
+        const tokens = buildClickableSplitTokens(text);
+        const conflict = findSplitKeywordConflict(text, splitIndex, splittingCard.clozeTerms);
+        const part1 = text.slice(0, splitIndex).trim();
+        const part2 = text.slice(splitIndex).trim();
+        const part1Suggestions = extractLocalKeywords(part1, 6).filter(
+          (w) => !splitPart1Terms.includes(w)
+        );
+        const part2Suggestions = extractLocalKeywords(part2, 6).filter(
+          (w) => !splitPart2Terms.includes(w)
+        );
+        const canConfirm = part1.length > 0 && part2.length > 0;
+        // Precompute existing cloze ranges so tokens overlapping existing keywords are visually marked
+        const existingClozeRanges: Array<{ start: number; end: number }> = [];
+        for (const term of splittingCard.clozeTerms) {
+          if (!term) continue;
+          let from = 0;
+          while (from < text.length) {
+            const idx = text.indexOf(term, from);
+            if (idx < 0) break;
+            existingClozeRanges.push({ start: idx, end: idx + term.length });
+            from = idx + 1;
+          }
+        }
+        const tokenTouchesCloze = (start: number, end: number) =>
+          existingClozeRanges.some((r) => start < r.end && end > r.start);
+
+        const addCustomTerm = (half: 1 | 2) => {
+          const raw = (half === 1 ? splitPart1Input : splitPart2Input).trim();
+          const targetText = half === 1 ? part1 : part2;
+          if (!raw) return;
+          if (!targetText.includes(raw)) {
+            setSplitAiMsg(`「${raw}」未出现在卡片 ${half === 1 ? 'A' : 'B'} 的文本中`);
+            return;
+          }
+          if (half === 1) {
+            setSplitPart1Terms((prev) => (prev.includes(raw) ? prev : [...prev, raw]));
+            setSplitPart1Input('');
+          } else {
+            setSplitPart2Terms((prev) => (prev.includes(raw) ? prev : [...prev, raw]));
+            setSplitPart2Input('');
+          }
+          setSplitAiMsg(null);
+        };
+
+        return (
+          <div
+            className="fixed inset-0 z-[65] bg-black/45 flex items-end justify-center"
+            onClick={closeSplitter}
+          >
+            <div
+              className="w-full max-w-[430px] max-h-[88vh] overflow-y-auto no-scrollbar rounded-t-3xl sheet-surface p-5 space-y-3.5 text-xs"
+              style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 22px)' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold">自定义拆分卡片 & 自动保留挖空</h3>
+                  <p className="text-[11px] app-text-3 mt-0.5">
+                    点选词句或标点决定切分位置，下划线为已有挖空词
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeSplitter}
+                  className="px-2.5 py-1 rounded-lg ice-surface-2 app-text-2 shrink-0"
+                >
+                  取消
+                </button>
+              </div>
+
+              {/* 1. Interactive Tap-to-Split Token Canvas (scrollable on long cards) */}
+              <div className="p-3 rounded-2xl ice-surface-2 space-y-2">
+                <div className="flex items-center justify-between text-[11px] app-text-2">
+                  <span>点击任意词后位置即可设为拆分点</span>
+                  <span className="font-mono app-text-3">
+                    {part1.length}字 ｜ {part2.length}字
+                  </span>
+                </div>
+                <div className="max-h-40 overflow-y-auto no-scrollbar leading-7 text-[13px] flex flex-wrap items-center gap-y-1 select-none">
+                  {tokens.map((tok, i) => {
+                    const isBeforeCut = tok.end <= splitIndex;
+                    const isAfterCut = tok.start >= splitIndex;
+                    const isStraddling = !isBeforeCut && !isAfterCut;
+                    const showCutAfter = tok.end === splitIndex;
+                    const hasCloze = tokenTouchesCloze(tok.start, tok.end);
+                    const clozeUnderline = hasCloze
+                      ? 'underline decoration-amber-500 decoration-2 underline-offset-2'
+                      : '';
+
+                    if (isStraddling) {
+                      const leftPiece = tok.text.slice(0, splitIndex - tok.start);
+                      const rightPiece = tok.text.slice(splitIndex - tok.start);
+                      return (
+                        <React.Fragment key={`${i}_${tok.start}`}>
+                          <button
+                            type="button"
+                            onClick={() => applySplitIndexChange(tok.start > 0 ? tok.start : tok.end)}
+                            className={`px-0.5 rounded-l app-ice-soft font-medium ${clozeUnderline}`}
+                          >
+                            {leftPiece}
+                          </button>
+                          <span className="mx-0.5 px-1.5 py-0.5 rounded-full app-ink-bg text-[10px] font-bold leading-none">
+                            ✂ 拆分点
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              applySplitIndexChange(tok.end < text.length ? tok.end : tok.start)
+                            }
+                            className={`px-0.5 rounded-r app-amber-soft font-medium ${clozeUnderline}`}
+                          >
+                            {rightPiece}
+                          </button>
+                        </React.Fragment>
+                      );
+                    }
+
+                    const targetIdx =
+                      tok.end < text.length ? tok.end : Math.max(1, tok.start);
+                    return (
+                      <React.Fragment key={`${i}_${tok.start}`}>
+                        <button
+                          type="button"
+                          onClick={() => applySplitIndexChange(targetIdx)}
+                          className={`px-0.5 rounded transition active:scale-95 ${
+                            isBeforeCut
+                              ? 'app-ice-soft'
+                              : 'app-amber-soft'
+                          } ${clozeUnderline}`}
+                        >
+                          {tok.text}
+                        </button>
+                        {showCutAfter && (
+                          <span className="mx-1 px-1.5 py-0.5 rounded-full app-ink-bg text-[10px] font-bold leading-none shrink-0">
+                            ✂ 拆分点
+                          </span>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+
+                {/* Precision Fine-Tune Slider & Stepper */}
+                <div className="pt-1.5 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => applySplitIndexChange(splitIndex - 1)}
+                    disabled={splitIndex <= 1}
+                    className="px-2 py-1 rounded-lg ice-card app-text-2 font-medium disabled:opacity-40 shrink-0"
+                  >
+                    -1字
+                  </button>
+                  <input
+                    type="range"
+                    min={1}
+                    max={Math.max(1, text.length - 1)}
+                    value={splitIndex}
+                    onChange={(e) => applySplitIndexChange(Number(e.target.value))}
+                    className="flex-1 accent-current"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => applySplitIndexChange(splitIndex + 1)}
+                    disabled={splitIndex >= text.length - 1}
+                    className="px-2 py-1 rounded-lg ice-card app-text-2 font-medium disabled:opacity-40 shrink-0"
+                  >
+                    +1字
+                  </button>
+                </div>
+              </div>
+
+              {/* 2. Quick Smart Split Suggestions (Punctuation / List Markers) */}
+              {smartPoints.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] app-text-2 font-medium">快捷推荐切点</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {smartPoints.slice(0, 8).map((pt) => {
+                      const active = pt.index === splitIndex;
+                      return (
+                        <button
+                          key={pt.index}
+                          type="button"
+                          onClick={() => applySplitIndexChange(pt.index)}
+                          className={`px-2 py-1 rounded-xl text-[11px] transition ${
+                            active ? 'app-ink-bg font-semibold' : 'ice-surface-2 app-text-2'
+                          }`}
+                        >
+                          <span>{pt.label}</span>
+                          <span className="opacity-70 ml-1">{pt.preview}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* 3. Keyword Boundary Conflict Warning + 1-Tap Snap */}
+              {conflict && (
+                <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-500/30 space-y-1.5">
+                  <div className="text-[11px] font-medium app-amber">
+                    当前切点切开了已有挖空词「{conflict.term}」，建议对齐到词边界：
+                  </div>
+                  <div className="flex gap-2">
+                    {conflict.start >= 1 && (
+                      <button
+                        type="button"
+                        onClick={() => applySplitIndexChange(conflict.start)}
+                        className="px-2.5 py-1 rounded-lg ice-card text-[11px] font-medium"
+                      >
+                        移到「{conflict.term}」前
+                      </button>
+                    )}
+                    {conflict.end <= text.length - 1 && (
+                      <button
+                        type="button"
+                        onClick={() => applySplitIndexChange(conflict.end)}
+                        className="px-2.5 py-1 rounded-lg ice-card text-[11px] font-medium"
+                      >
+                        移到「{conflict.term}」后
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 4. Auto Cloze Controls + Live AI Refine */}
+              <div className="flex items-center justify-between gap-2 px-1">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] app-text-2">
+                  <input
+                    type="checkbox"
+                    checked={splitAutoFillCloze}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setSplitAutoFillCloze(next);
+                      applySplitIndexChange(splitIndex, next);
+                    }}
+                  />
+                  <span>自动为无词半句提取挖空词</span>
+                </label>
+                {aiConfig.apiKey.trim() && (
+                  <button
+                    type="button"
+                    disabled={splitAiLoading || !canConfirm}
+                    onClick={runAiClozeForSplitPreview}
+                    className="px-2.5 py-1 rounded-lg app-ice-soft text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50 shrink-0"
+                  >
+                    <IconSparkle className={`w-3 h-3 ${splitAiLoading ? 'animate-spin' : ''}`} />
+                    <span>{splitAiLoading ? 'AI划词中...' : 'AI 精修两卡关键词'}</span>
+                  </button>
+                )}
+              </div>
+
+              {splitAiMsg && (
+                <div className="px-3 py-1.5 rounded-xl ice-surface-2 text-[11px] app-text-2">
+                  {splitAiMsg}
+                </div>
+              )}
+
+              {/* 5. Live Preview of Card A & Card B + 1-Tap Keyword Chips */}
+              <div className="space-y-2">
+                {/* Card A */}
+                <div className="p-3 rounded-2xl ice-card space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="px-2 py-0.5 rounded-md app-ice-soft text-[11px] font-semibold">
+                      拆分后 · 卡片 A
+                    </span>
+                    <span className="text-[11px] app-text-3">
+                      已配 {splitPart1Terms.length} 个挖空词
+                    </span>
+                  </div>
+                  <p className="text-xs leading-5 break-words">{part1 || '（前半句为空）'}</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {splitPart1Terms.map((term) => (
+                      <button
+                        key={term}
+                        type="button"
+                        onClick={() =>
+                          setSplitPart1Terms((prev) => prev.filter((t) => t !== term))
+                        }
+                        className="px-2 py-0.5 rounded-md app-amber-soft text-[11px]"
+                        title="点击移除此挖空词"
+                      >
+                        {term} ×
+                      </button>
+                    ))}
+                    {part1Suggestions.slice(0, 4).map((w) => (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() =>
+                          setSplitPart1Terms((prev) =>
+                            prev.includes(w) ? prev : [...prev, w]
+                          )
+                        }
+                        className="px-2 py-0.5 rounded-md ice-surface-2 app-text-3 text-[11px] border border-dashed app-hairline"
+                        title="点击加入挖空词"
+                      >
+                        + {w}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex gap-1.5 pt-0.5">
+                    <input
+                      type="text"
+                      value={splitPart1Input}
+                      onChange={(e) => setSplitPart1Input(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          addCustomTerm(1);
+                        }
+                      }}
+                      placeholder="补充卡片 A 自定义挖空词..."
+                      className="flex-1 px-2.5 py-1 rounded-lg ice-surface-2 border app-hairline text-[11px] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => addCustomTerm(1)}
+                      className="px-2.5 py-1 rounded-lg app-ice-soft text-[11px] font-medium shrink-0"
+                    >
+                      添加
+                    </button>
+                  </div>
+                </div>
+
+                {/* Card B */}
+                <div className="p-3 rounded-2xl ice-card space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="px-2 py-0.5 rounded-md app-amber-soft text-[11px] font-semibold">
+                      拆分后 · 卡片 B
+                    </span>
+                    <span className="text-[11px] app-text-3">
+                      已配 {splitPart2Terms.length} 个挖空词
+                    </span>
+                  </div>
+                  <p className="text-xs leading-5 break-words">{part2 || '（后半句为空）'}</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {splitPart2Terms.map((term) => (
+                      <button
+                        key={term}
+                        type="button"
+                        onClick={() =>
+                          setSplitPart2Terms((prev) => prev.filter((t) => t !== term))
+                        }
+                        className="px-2 py-0.5 rounded-md app-amber-soft text-[11px]"
+                        title="点击移除此挖空词"
+                      >
+                        {term} ×
+                      </button>
+                    ))}
+                    {part2Suggestions.slice(0, 4).map((w) => (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() =>
+                          setSplitPart2Terms((prev) =>
+                            prev.includes(w) ? prev : [...prev, w]
+                          )
+                        }
+                        className="px-2 py-0.5 rounded-md ice-surface-2 app-text-3 text-[11px] border border-dashed app-hairline"
+                        title="点击加入挖空词"
+                      >
+                        + {w}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex gap-1.5 pt-0.5">
+                    <input
+                      type="text"
+                      value={splitPart2Input}
+                      onChange={(e) => setSplitPart2Input(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          addCustomTerm(2);
+                        }
+                      }}
+                      placeholder="补充卡片 B 自定义挖空词..."
+                      className="flex-1 px-2.5 py-1 rounded-lg ice-surface-2 border app-hairline text-[11px] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => addCustomTerm(2)}
+                      className="px-2.5 py-1 rounded-lg app-amber-soft text-[11px] font-medium shrink-0"
+                    >
+                      添加
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={!canConfirm}
+                onClick={() => {
+                  if (!canConfirm) return;
+                  clearRevealedForCard(splittingCard.id);
+                  onSplitCard(splittingCard.id, {
+                    part1Text: part1,
+                    part2Text: part2,
+                    part1ClozeTerms: splitPart1Terms.filter((t) => part1.includes(t)),
+                    part2ClozeTerms: splitPart2Terms.filter((t) => part2.includes(t)),
+                  });
+                  closeSplitter();
+                }}
+                className="w-full py-2.5 rounded-xl app-ink-bg font-semibold disabled:opacity-40"
+              >
+                确认拆分为两张小卡
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Auto-Typeset Export Sheet */}
       {showExport && (

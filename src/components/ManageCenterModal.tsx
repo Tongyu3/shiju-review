@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { BreezeVoice, ImportedDocument, StudyCard, StudyDeck, SubjectSpace } from '../types';
 import {
   clearAllAudioCache,
@@ -6,7 +6,7 @@ import {
   listCachedEntries,
   type CachedAudioEntry,
 } from '../services/audioCache';
-import { IconDoc, IconTrash } from './Icons';
+import { IconDoc, IconExport, IconTrash, IconUpload } from './Icons';
 
 type ManageTab = 'decks' | 'docs' | 'categories' | 'audio';
 
@@ -28,6 +28,8 @@ interface ManageCenterModalProps {
   onDeleteDocument: (docId: string) => void;
   onDeleteSubcategory: (subjectId: string, subcat: string) => void;
   onDeleteSubject: (subjectId: string) => void;
+  onExportBackup: (includeApiKeys: boolean) => void;
+  onImportBackup: (rawJson: string) => { ok: boolean; message: string };
   onResetAll: () => void;
 }
 
@@ -49,11 +51,16 @@ export const ManageCenterModal: React.FC<ManageCenterModalProps> = ({
   onDeleteDocument,
   onDeleteSubcategory,
   onDeleteSubject,
+  onExportBackup,
+  onImportBackup,
   onResetAll,
 }) => {
   const [tab, setTab] = useState<ManageTab>('decks');
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
   const [audioEntries, setAudioEntries] = useState<Omit<CachedAudioEntry, 'blob'>[]>([]);
+  const [includeKeysInBackup, setIncludeKeysInBackup] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const backupInputRef = useRef<HTMLInputElement>(null);
 
   const loadAudioEntries = async () => {
     const entries = await listCachedEntries();
@@ -451,18 +458,77 @@ export const ManageCenterModal: React.FC<ManageCenterModalProps> = ({
           )}
         </div>
 
-        {/* Footer Danger Action */}
-        <div className="pt-2 border-t app-hairline flex items-center justify-between text-xs shrink-0">
-          <span className="app-text-3">恢复初始示例数据</span>
-          <button
-            type="button"
-            onClick={() => requestDelete('reset_all', onResetAll)}
-            className={`px-3 py-1.5 rounded-xl font-medium ${
-              confirmKey === 'reset_all' ? 'bg-red-500 text-white' : 'ice-surface-2 app-amber'
-            }`}
-          >
-            {confirmKey === 'reset_all' ? '再次点击确认重置' : '重置全部数据'}
-          </button>
+        {/* Footer Backup / Restore & Danger Action */}
+        <div className="pt-2.5 border-t app-hairline space-y-2 text-xs shrink-0">
+          <input
+            ref={backupInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              file
+                .text()
+                .then((txt) => {
+                  const res = onImportBackup(txt);
+                  setBackupNotice(res.message);
+                })
+                .catch(() => setBackupNotice('读取备份文件失败'));
+              e.target.value = '';
+            }}
+          />
+
+          <div className="flex items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-1.5 text-[11px] app-text-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeKeysInBackup}
+                onChange={(e) => setIncludeKeysInBackup(e.target.checked)}
+              />
+              <span>备份含 API 密钥</span>
+            </label>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onExportBackup(includeKeysInBackup);
+                  setBackupNotice('已导出整库备份 JSON（含文档、卡组、曲线与人设）');
+                }}
+                className="px-2.5 py-1.5 rounded-xl app-ice-soft font-medium inline-flex items-center gap-1"
+              >
+                <IconExport className="w-3 h-3" />
+                <span>导出备份</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => backupInputRef.current?.click()}
+                className="px-2.5 py-1.5 rounded-xl ice-surface-2 font-medium inline-flex items-center gap-1"
+              >
+                <IconUpload className="w-3 h-3" />
+                <span>导入恢复</span>
+              </button>
+            </div>
+          </div>
+
+          {backupNotice && (
+            <div className="px-2.5 py-1.5 rounded-xl ice-surface-2 text-[11px] app-text-2">
+              {backupNotice}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between">
+            <span className="app-text-3">恢复初始空白状态</span>
+            <button
+              type="button"
+              onClick={() => requestDelete('reset_all', onResetAll)}
+              className={`px-3 py-1.5 rounded-xl font-medium ${
+                confirmKey === 'reset_all' ? 'bg-red-500 text-white' : 'ice-surface-2 app-amber'
+              }`}
+            >
+              {confirmKey === 'reset_all' ? '再次点击确认重置' : '重置全部数据'}
+            </button>
+          </div>
         </div>
       </div>
     </div>

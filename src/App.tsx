@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { INITIAL_APP_STATE } from './data/seedData';
 import type {
   AnalyzingTask,
@@ -7,26 +7,74 @@ import type {
   AsmrSettings,
   AsmrStory,
   ImportedDocument,
+  PlaybackProgress,
+  ReviewRating,
   StudyCard,
   StudyDeck,
+  StudioDeckPrefs,
   SubjectSpace,
 } from './types';
-import { parsePastedTextDocument, parseUploadedDocument } from './services/docParser';
 import { callLlmChat, fetchAvailableModels } from './services/llmService';
+import {
+  buildBackupPayload,
+  loadDocumentsFromIdb,
+  parseBackupJson,
+  saveDocumentsToIdb,
+} from './services/docStorage';
+import { saveOrShareTextFile } from './services/exportService';
+import {
+  applyPassivePractice,
+  applyReviewRating,
+  computeNextStreak,
+  getLocalDateStr,
+  resolveCardIntervals,
+} from './services/studyTracker';
+import {
+  subscribeMediaState,
+  triggerMediaAction,
+  type MediaSessionMeta,
+} from './services/ttsService';
+import { distributeClozeTermsForSplit } from './services/cardSplitter';
 import { BookshelfView } from './components/BookshelfView';
 import { ANALYZING_SUBCAT_KEY, ExtractView } from './components/ExtractView';
-import { StudioView } from './components/StudioView';
+import { StudioView, type CardSplitPayload } from './components/StudioView';
 import { PlayerView } from './components/PlayerView';
 import { MaterialSwitch, SWITCH_MATERIALS } from './components/MaterialSwitch';
-import { ManageCenterModal } from './components/ManageCenterModal';
-import { EbbinghausModal } from './components/EbbinghausModal';
-import { TtsConfigModal } from './components/TtsConfigModal';
 import { LiquidBottomNav, type NavTabKey } from './components/LiquidBottomNav';
-import { IconPlus, IconRefresh, IconSliders } from './components/Icons';
+import { IconNext, IconPause, IconPlus, IconRefresh, IconSliders } from './components/Icons';
+
+// Lazy-load on-demand modal chunks so cold start stays lean and Vite emits zero >500KB chunk warnings
+const ManageCenterModal = lazy(() =>
+  import('./components/ManageCenterModal').then((m) => ({ default: m.ManageCenterModal }))
+);
+const EbbinghausModal = lazy(() =>
+  import('./components/EbbinghausModal').then((m) => ({ default: m.EbbinghausModal }))
+);
+const TtsConfigModal = lazy(() =>
+  import('./components/TtsConfigModal').then((m) => ({ default: m.TtsConfigModal }))
+);
 
 const STORAGE_KEY = 'shiju_app_state_v2';
 
 type TabKey = NavTabKey;
+
+function mergeUpgradedPersonas(saved?: AsmrPersona[]): AsmrPersona[] {
+  const defaults = INITIAL_APP_STATE.asmrPersonas || [];
+  if (!Array.isArray(saved) || saved.length === 0) return defaults;
+  const defaultById = new Map(defaults.map((p) => [p.id, p]));
+  const upgraded = saved.map((p) => {
+    const def = defaultById.get(p.id);
+    // Upgrade legacy built-in personas (which lacked voiceStyle) while keeping user-edited/custom personas intact
+    if (def && !p.isCustom && !p.voiceStyle) {
+      return { ...def };
+    }
+    return p;
+  });
+  // Append any newly added built-in personas not yet present
+  const existingIds = new Set(upgraded.map((p) => p.id));
+  const missingBuiltIns = defaults.filter((d) => !existingIds.has(d.id));
+  return [...upgraded, ...missingBuiltIns];
+}
 
 function loadInitialState(): AppState {
   try {
@@ -50,10 +98,7 @@ function loadInitialState(): AppState {
           ? parsed.ebbinghausIntervals
           : INITIAL_APP_STATE.ebbinghausIntervals,
       ebbinghausByScope: parsed.ebbinghausByScope || {},
-      asmrPersonas:
-        Array.isArray(parsed.asmrPersonas) && parsed.asmrPersonas.length > 0
-          ? parsed.asmrPersonas
-          : INITIAL_APP_STATE.asmrPersonas,
+      asmrPersonas: mergeUpgradedPersonas(parsed.asmrPersonas),
       activeAsmrPersonaId:
         parsed.activeAsmrPersonaId || INITIAL_APP_STATE.activeAsmrPersonaId,
       asmrStories: Array.isArray(parsed.asmrStories) ? parsed.asmrStories : [],
@@ -61,6 +106,8 @@ function loadInitialState(): AppState {
         ...INITIAL_APP_STATE.asmrSettings!,
         ...(parsed.asmrSettings || {}),
       },
+      playbackProgress: parsed.playbackProgress || {},
+      studioPrefsByDeck: parsed.studioPrefsByDeck || {},
       stats: { ...INITIAL_APP_STATE.stats, ...(parsed.stats || {}) },
     };
   } catch {
@@ -102,11 +149,113 @@ export const App: React.FC = () => {
   const lastDetectSigRef = useRef('');
   const prevSubcatBeforeAnalyzeRef = useRef('全部');
 
+  // IndexedDB document storage flags (avoids localStorage 5MB quota crash on large PDFs/Word docs)
+  const idbHydratedRef = useRef(false);
+  const idbAvailableRef = useRef(false);
+  const latestDocumentsRef = useRef(state.documents);
+  latestDocumentsRef.current = state.documents;
+
+  // 5-second Undo Toast for destructive card operations (delete / merge / split)
+  const [undoToast, setUndoToast] = useState<{ label: string; cards: StudyCard[] } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+
+  // Global background audio state for the Floating Mini Player when browsing other tabs
+  const [bgMedia, setBgMedia] = useState<MediaSessionMeta | null>(null);
+  useEffect(() => subscribeMediaState(setBgMedia), []);
+
+  const pushCardUndo = (label: string, snapshotCards: StudyCard[]) => {
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    setUndoToast({ label, cards: snapshotCards });
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoToast(null);
+      undoTimerRef.current = null;
+    }, 5200);
+  };
+
+  const handleUndoCards = () => {
+    if (!undoToast) return;
+    if (undoTimerRef.current) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    const restored = undoToast.cards;
+    setState((prev) => ({
+      ...prev,
+      cards: restored,
+      stats: {
+        ...prev.stats,
+        totalMastered: restored.filter((c) => c.mastered).length,
+      },
+    }));
+    setUndoToast(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    };
+  }, []);
+
+  // Hydrate imported documents from IndexedDB on mount (and migrate legacy localStorage docs)
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const idbDocs = await loadDocumentsFromIdb();
+      if (!active) return;
+      if (idbDocs !== null) {
+        idbAvailableRef.current = true;
+        idbHydratedRef.current = true;
+        if (idbDocs.length > 0) {
+          setState((prev) => {
+            // Merge any docs still in state (e.g. if user just imported before IDB resolved)
+            const seen = new Set(idbDocs.map((d) => d.id));
+            const extra = prev.documents.filter((d) => !seen.has(d.id));
+            const merged = [...extra, ...idbDocs];
+            if (extra.length > 0) {
+              void saveDocumentsToIdb(merged);
+            }
+            return { ...prev, documents: merged };
+          });
+        }
+      } else {
+        // First run or legacy migration: push latest documents ref into IDB (never stale mount closure)
+        const latestDocs = latestDocumentsRef.current;
+        const saved = await saveDocumentsToIdb(latestDocs);
+        if (!active) return;
+        idbAvailableRef.current = saved;
+        idbHydratedRef.current = true;
+        if (saved && latestDocs.length > 0) {
+          // Immediately free bulky documents from localStorage once migrated to IDB
+          setState((prev) => ({ ...prev }));
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist imported documents into IndexedDB whenever they change
+  useEffect(() => {
+    if (!idbHydratedRef.current) return;
+    void saveDocumentsToIdb(state.documents).then((ok) => {
+      if (ok) idbAvailableRef.current = true;
+    });
+  }, [state.documents]);
+
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      const toStore: AppState = idbAvailableRef.current
+        ? { ...state, documents: [] }
+        : state;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
     } catch {
-      // ignore quota errors
+      // Quota fallback: persist core decks/cards/settings without bulky documents
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, documents: [] }));
+      } catch {
+        // ignore quota errors
+      }
     }
   }, [state]);
 
@@ -251,6 +400,7 @@ export const App: React.FC = () => {
   const handleSelectSubject = (subjectId: string) => {
     const firstDeck = state.decks.find((d) => d.subjectId === subjectId);
     setPlayerCardIds(null);
+    setPlayerStartCardId(null);
     setState((prev) => ({
       ...prev,
       activeSubjectId: subjectId,
@@ -288,6 +438,7 @@ export const App: React.FC = () => {
     };
 
     try {
+      const { parseUploadedDocument } = await import('./services/docParser');
       const { doc, aiNotice } = await parseUploadedDocument(
         file,
         targetSubjectId,
@@ -377,12 +528,24 @@ export const App: React.FC = () => {
                 const nextSentences = [];
                 for (const s of ch.sentences) {
                   if (s.id === sentenceId) {
-                    nextSentences.push({ ...s, text: parts[0], tag });
+                    const alloc = distributeClozeTermsForSplit(
+                      s.clozeTerms || [],
+                      parts[0],
+                      parts[1],
+                      { autoFillMissing: true }
+                    );
+                    nextSentences.push({
+                      ...s,
+                      text: parts[0],
+                      tag,
+                      clozeTerms: alloc.part1Terms,
+                    });
                     nextSentences.push({
                       ...s,
                       id: `s_split_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                       text: parts[1],
                       tag,
+                      clozeTerms: alloc.part2Terms,
                     });
                   } else {
                     nextSentences.push(s);
@@ -430,12 +593,20 @@ export const App: React.FC = () => {
     }));
   };
 
-  const handlePasteText = (title: string, text: string) => {
+  const handlePasteText = async (title: string, text: string) => {
+    setParseError(null);
+    const { parsePastedTextDocument } = await import('./services/docParser');
     const doc = parsePastedTextDocument(title, text, activeSubject.id, state.activeSubcategory);
+    const sentCount = doc.chapters.reduce((sum, ch) => sum + ch.sentences.length, 0);
+    if (sentCount === 0) {
+      setParseError('未识别到可背诵的有效文字，请粘贴至少一句完整知识点。');
+      return;
+    }
     setState((prev) => ({
       ...prev,
       documents: [doc, ...prev.documents],
     }));
+    setParseNotice(`已从粘贴笔记拆解出 ${doc.chapters.length} 章 · ${sentCount} 张小卡片`);
   };
 
   const handleToggleSentence = (docId: string, chapterId: string, sentenceId: string) => {
@@ -490,7 +661,7 @@ export const App: React.FC = () => {
 
     const cleanTitle = doc.fileName.replace(/\.[^.]+$/, '');
     const targetSubcat =
-      state.activeSubcategory !== '全部'
+      state.activeSubcategory !== '全部' && state.activeSubcategory !== ANALYZING_SUBCAT_KEY
         ? state.activeSubcategory
         : activeSubject.subcategories[1] || '默认';
 
@@ -499,10 +670,14 @@ export const App: React.FC = () => {
     );
 
     const deckId = existingDeck?.id || `deck_${Date.now()}`;
-    const existingCount = state.cards.filter((c) => c.deckId === deckId).length;
+    const existingDeckCards = state.cards.filter((c) => c.deckId === deckId);
+    const existingTexts = new Set(existingDeckCards.map((c) => c.text.trim()));
+    const dedupedSentences = selectedSentences.filter((s) => !existingTexts.has(s.text.trim()));
+    const skippedCount = selectedSentences.length - dedupedSentences.length;
+    const existingCount = existingDeckCards.length;
     const now = Date.now();
 
-    const newCards: StudyCard[] = selectedSentences.map((s, idx) => ({
+    const newCards: StudyCard[] = dedupedSentences.map((s, idx) => ({
       id: `card_${now}_${idx}`,
       deckId,
       subjectId: activeSubject.id,
@@ -536,17 +711,25 @@ export const App: React.FC = () => {
             },
             ...prev.decks,
           ],
-      cards: [...prev.cards, ...newCards],
+      cards: newCards.length > 0 ? [...prev.cards, ...newCards] : prev.cards,
     }));
 
+    if (skippedCount > 0) {
+      setParseNotice(
+        newCards.length > 0
+          ? `已新增 ${newCards.length} 张卡片到《${cleanTitle}》（自动跳过 ${skippedCount} 张已存在句卡）`
+          : `选中的 ${skippedCount} 句均已在《${cleanTitle}》中，已为你直接打开该卡组`
+      );
+    }
+
     setPlayerCardIds(null);
+    setPlayerStartCardId(null);
     setActiveTab('studio');
   };
 
   // Studio card operations (stamps accurate firstStudiedAt & reviewHistory per card for true per-scope tracking)
   const handleUpdateCard = (updated: StudyCard) => {
     const nowTs = Date.now();
-    const todayStr = new Date().toISOString().slice(0, 10);
     setState((prev) => {
       const old = prev.cards.find((c) => c.id === updated.id);
       const masteryChanged = old && old.mastered !== updated.mastered;
@@ -555,27 +738,93 @@ export const App: React.FC = () => {
             ...updated,
             firstStudiedAt: old?.firstStudiedAt || updated.firstStudiedAt || nowTs,
             lastReviewedAt: nowTs,
-            reviewHistory: [...(old?.reviewHistory || []), nowTs],
+            reviewHistory: [...(old?.reviewHistory || []), nowTs].slice(-60),
+            practiceCount: (old?.practiceCount || old?.reviewHistory?.length || 0) + 1,
           }
         : updated;
 
-      let nextStreak = prev.stats.streakDays;
-      let nextLastDate = prev.stats.lastStudyDate;
-      if (masteryChanged && nextLastDate !== todayStr) {
-        nextStreak = prev.stats.streakDays + 1;
-        nextLastDate = todayStr;
-      }
+      const nextCards = prev.cards.map((c) => (c.id === updated.id ? stamped : c));
+      const nextStats = masteryChanged ? computeNextStreak(prev.stats, nowTs) : prev.stats;
 
       return {
         ...prev,
-        cards: prev.cards.map((c) => (c.id === updated.id ? stamped : c)),
+        cards: nextCards,
         stats: {
-          ...prev.stats,
-          streakDays: nextStreak,
-          lastStudyDate: nextLastDate,
+          ...nextStats,
+          totalMastered: nextCards.filter((c) => c.mastered).length,
         },
       };
     });
+  };
+
+  // Explicit 3-level recall rating (忘了 / 模糊 / 记牢) from Studio or Focus mode
+  const handleRateCard = (cardId: string, rating: ReviewRating) => {
+    const nowTs = Date.now();
+    setState((prev) => {
+      let changed = false;
+      const nextCards = prev.cards.map((c) => {
+        if (c.id !== cardId) return c;
+        changed = true;
+        const intervals = resolveCardIntervals(
+          c,
+          prev.ebbinghausByScope,
+          prev.ebbinghausIntervals
+        );
+        return applyReviewRating(c, rating, intervals, nowTs);
+      });
+      if (!changed) return prev;
+      const nextStats = computeNextStreak(prev.stats, nowTs);
+      return {
+        ...prev,
+        cards: nextCards,
+        stats: {
+          ...nextStats,
+          totalMastered: nextCards.filter((c) => c.mastered).length,
+        },
+      };
+    });
+  };
+
+  // Passive practice tracking (cloze blank peek in Studio, or completing audio playback in Player/ASMR)
+  const handleRecordPractice = (cardIds: string[], _source: 'cloze' | 'audio') => {
+    if (cardIds.length === 0) return;
+    const idSet = new Set(cardIds);
+    const nowTs = Date.now();
+    setState((prev) => {
+      let anyRecorded = false;
+      const nextCards = prev.cards.map((c) => {
+        if (!idSet.has(c.id)) return c;
+        const res = applyPassivePractice(c, nowTs);
+        if (res.recorded) anyRecorded = true;
+        return res.card;
+      });
+      if (!anyRecorded) return prev;
+      return {
+        ...prev,
+        cards: nextCards,
+        stats: computeNextStreak(prev.stats, nowTs),
+      };
+    });
+  };
+
+  const handleUpdateDeckPrefs = (deckId: string, prefs: StudioDeckPrefs) => {
+    setState((prev) => ({
+      ...prev,
+      studioPrefsByDeck: {
+        ...(prev.studioPrefsByDeck || {}),
+        [deckId]: prefs,
+      },
+    }));
+  };
+
+  const handleUpdatePlaybackProgress = (patch: Partial<PlaybackProgress>) => {
+    setState((prev) => ({
+      ...prev,
+      playbackProgress: {
+        ...(prev.playbackProgress || {}),
+        ...patch,
+      },
+    }));
   };
 
   const handleBatchUpdateCloze = (updates: Record<string, string[]>) => {
@@ -608,10 +857,19 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteCard = (cardId: string) => {
-    setState((prev) => ({
-      ...prev,
-      cards: prev.cards.filter((c) => c.id !== cardId),
-    }));
+    setState((prev) => {
+      if (!prev.cards.some((c) => c.id === cardId)) return prev;
+      pushCardUndo('已删除 1 张卡片', prev.cards);
+      const nextCards = prev.cards.filter((c) => c.id !== cardId);
+      return {
+        ...prev,
+        cards: nextCards,
+        stats: {
+          ...prev.stats,
+          totalMastered: nextCards.filter((c) => c.mastered).length,
+        },
+      };
+    });
   };
 
   const handleMoveCard = (cardId: string, dir: -1 | 1) => {
@@ -628,62 +886,75 @@ export const App: React.FC = () => {
   };
 
   const handleMergeCards = (firstId: string, secondId: string) => {
-    const first = state.cards.find((c) => c.id === firstId);
-    const second = state.cards.find((c) => c.id === secondId);
-    if (!first || !second) return;
-    const merged: StudyCard = {
-      ...first,
-      text: `${first.text} ${second.text}`.trim(),
-      clozeTerms: Array.from(new Set([...first.clozeTerms, ...second.clozeTerms])),
-      note: [first.note, second.note].filter(Boolean).join('；'),
-    };
-    setState((prev) => ({
-      ...prev,
-      cards: prev.cards
+    setState((prev) => {
+      const first = prev.cards.find((c) => c.id === firstId);
+      const second = prev.cards.find((c) => c.id === secondId);
+      if (!first || !second) return prev;
+      pushCardUndo('已合并为 1 张卡片', prev.cards);
+      const merged: StudyCard = {
+        ...first,
+        text: `${first.text} ${second.text}`.trim(),
+        clozeTerms: Array.from(new Set([...first.clozeTerms, ...second.clozeTerms])),
+        note: [first.note, second.note].filter(Boolean).join('；'),
+      };
+      const nextCards = prev.cards
         .filter((c) => c.id !== secondId)
-        .map((c) => (c.id === firstId ? merged : c)),
-    }));
+        .map((c) => (c.id === firstId ? merged : c));
+      return {
+        ...prev,
+        cards: nextCards,
+        stats: {
+          ...prev.stats,
+          totalMastered: nextCards.filter((c) => c.mastered).length,
+        },
+      };
+    });
   };
 
-  const handleSplitCard = (cardId: string) => {
-    const card = state.cards.find((c) => c.id === cardId);
-    if (!card || card.text.length < 10) return;
-    const mid = Math.floor(card.text.length / 2);
-    // Prefer splitting near punctuation close to midpoint
-    const punctMatch = card.text.slice(Math.max(4, mid - 12), mid + 14).search(/[，。；,;、]/);
-    const splitAt = punctMatch >= 0 ? Math.max(4, mid - 12) + punctMatch + 1 : mid;
-    const part1 = card.text.slice(0, splitAt).trim();
-    const part2 = card.text.slice(splitAt).trim();
+  const handleSplitCard = (cardId: string, payload: CardSplitPayload) => {
+    const part1 = payload.part1Text.trim();
+    const part2 = payload.part2Text.trim();
     if (!part1 || !part2) return;
 
-    const secondCard: StudyCard = {
-      ...card,
-      id: `card_split_${Date.now()}`,
-      text: part2,
-      clozeTerms: card.clozeTerms.filter((t) => part2.includes(t)),
-      note: '',
-      order: card.order + 0.5,
-    };
+    setState((prev) => {
+      const card = prev.cards.find((c) => c.id === cardId);
+      if (!card) return prev;
+      pushCardUndo('已按自选位置拆分为两张卡', prev.cards);
 
-    const nextDeckCards = state.cards
-      .filter((c) => c.deckId === card.deckId)
-      .map((c) =>
-        c.id === card.id
-          ? { ...c, text: part1, clozeTerms: card.clozeTerms.filter((t) => part1.includes(t)) }
-          : c
-      )
-      .concat(secondCard)
-      .sort((a, b) => a.order - b.order)
-      .map((c, i) => ({ ...c, order: i }));
+      const secondCard: StudyCard = {
+        ...card,
+        id: `card_split_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        text: part2,
+        clozeTerms: payload.part2ClozeTerms.filter((t) => t && part2.includes(t)),
+        note: '',
+        order: card.order + 0.5,
+      };
 
-    const nextMap = new Map(nextDeckCards.map((c) => [c.id, c]));
-    setState((prev) => ({
-      ...prev,
-      cards: [
-        ...prev.cards.filter((c) => c.deckId !== card.deckId),
-        ...Array.from(nextMap.values()),
-      ],
-    }));
+      const nextDeckCards = prev.cards
+        .filter((c) => c.deckId === card.deckId)
+        .map((c) =>
+          c.id === card.id
+            ? {
+                ...c,
+                text: part1,
+                clozeTerms: payload.part1ClozeTerms.filter((t) => t && part1.includes(t)),
+              }
+            : c
+        )
+        .concat(secondCard)
+        .sort((a, b) => a.order - b.order)
+        .map((c, i) => ({ ...c, order: i }));
+
+      const allCards = [...prev.cards.filter((c) => c.deckId !== card.deckId), ...nextDeckCards];
+      return {
+        ...prev,
+        cards: allCards,
+        stats: {
+          ...prev.stats,
+          totalMastered: allCards.filter((c) => c.mastered).length,
+        },
+      };
+    });
   };
 
   const handleAddSubcategory = () => {
@@ -740,18 +1011,41 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteSubcategory = (subjectId: string, subcat: string) => {
-    setState((prev) => ({
-      ...prev,
-      activeSubcategory:
-        prev.activeSubjectId === subjectId && prev.activeSubcategory === subcat
-          ? '全部'
-          : prev.activeSubcategory,
-      subjects: prev.subjects.map((s) =>
-        s.id === subjectId
-          ? { ...s, subcategories: s.subcategories.filter((sc) => sc !== subcat) }
-          : s
-      ),
-    }));
+    setState((prev) => {
+      const targetSubject = prev.subjects.find((s) => s.id === subjectId);
+      const remaining = (targetSubject?.subcategories || []).filter((sc) => sc !== subcat);
+      const fallbackSubcat = remaining.find((sc) => sc !== '全部') || '默认';
+      const nextSubcats = remaining.includes(fallbackSubcat)
+        ? remaining
+        : [...remaining, fallbackSubcat];
+
+      return {
+        ...prev,
+        activeSubcategory:
+          prev.activeSubjectId === subjectId && prev.activeSubcategory === subcat
+            ? '全部'
+            : prev.activeSubcategory,
+        subjects: prev.subjects.map((s) =>
+          s.id === subjectId ? { ...s, subcategories: nextSubcats } : s
+        ),
+        // Migrate decks, cards, and documents so deleting a subcategory never leaves orphans!
+        decks: prev.decks.map((d) =>
+          d.subjectId === subjectId && d.subcategory === subcat
+            ? { ...d, subcategory: fallbackSubcat }
+            : d
+        ),
+        cards: prev.cards.map((c) =>
+          c.subjectId === subjectId && c.subcategory === subcat
+            ? { ...c, subcategory: fallbackSubcat }
+            : c
+        ),
+        documents: prev.documents.map((doc) =>
+          doc.subjectId === subjectId && doc.subcategory === subcat
+            ? { ...doc, subcategory: fallbackSubcat }
+            : doc
+        ),
+      };
+    });
   };
 
   const handleDeleteSubject = (subjectId: string) => {
@@ -778,10 +1072,105 @@ export const App: React.FC = () => {
     });
   };
 
+  const handleExportBackup = (includeApiKeys: boolean) => {
+    const payload = buildBackupPayload(state, includeApiKeys);
+    const dateStr = getLocalDateStr();
+    saveOrShareTextFile(
+      `拾句_数据备份_${dateStr}.json`,
+      'application/json;charset=utf-8',
+      JSON.stringify(payload, null, 2)
+    );
+  };
+
+  const handleImportBackup = (rawJson: string): { ok: boolean; message: string } => {
+    try {
+      const { state: parsed } = parseBackupJson(rawJson);
+      const nextSubjects =
+        Array.isArray(parsed.subjects) && parsed.subjects.length > 0
+          ? parsed.subjects
+          : INITIAL_APP_STATE.subjects;
+      const nextDecks = Array.isArray(parsed.decks) ? parsed.decks : [];
+      const nextCards = Array.isArray(parsed.cards) ? parsed.cards : [];
+      const nextDocs = Array.isArray(parsed.documents) ? parsed.documents : [];
+
+      setPlayerCardIds(null);
+      setPlayerStartCardId(null);
+      setState((prev) => {
+        const mergedTts = {
+          ...INITIAL_APP_STATE.tts,
+          ...(parsed.tts || {}),
+          // Keep current API keys if backup intentionally stripped them
+          apiKey: parsed.tts?.apiKey?.trim() ? parsed.tts.apiKey : prev.tts.apiKey,
+        };
+        const mergedAi = {
+          ...INITIAL_APP_STATE.aiExtract,
+          ...(parsed.aiExtract || {}),
+          apiKey: parsed.aiExtract?.apiKey?.trim()
+            ? parsed.aiExtract.apiKey
+            : prev.aiExtract.apiKey,
+        };
+        const activeSubjId = nextSubjects.some((s) => s.id === parsed.activeSubjectId)
+          ? parsed.activeSubjectId!
+          : nextSubjects[0].id;
+        const activeDeckId = nextDecks.some((d) => d.id === parsed.activeDeckId)
+          ? parsed.activeDeckId!
+          : nextDecks.find((d) => d.subjectId === activeSubjId)?.id || nextDecks[0]?.id || '';
+
+        return {
+          ...INITIAL_APP_STATE,
+          ...parsed,
+          subjects: nextSubjects,
+          decks: nextDecks,
+          cards: nextCards,
+          documents: nextDocs,
+          activeSubjectId: activeSubjId,
+          activeSubcategory: parsed.activeSubcategory || '全部',
+          activeDeckId,
+          tts: mergedTts,
+          aiExtract: mergedAi,
+          ebbinghausIntervals:
+            Array.isArray(parsed.ebbinghausIntervals) && parsed.ebbinghausIntervals.length > 0
+              ? parsed.ebbinghausIntervals
+              : INITIAL_APP_STATE.ebbinghausIntervals,
+          ebbinghausByScope: parsed.ebbinghausByScope || {},
+          asmrPersonas:
+            Array.isArray(parsed.asmrPersonas) && parsed.asmrPersonas.length > 0
+              ? parsed.asmrPersonas
+              : INITIAL_APP_STATE.asmrPersonas,
+          activeAsmrPersonaId:
+            parsed.activeAsmrPersonaId || INITIAL_APP_STATE.activeAsmrPersonaId,
+          asmrStories: Array.isArray(parsed.asmrStories) ? parsed.asmrStories : [],
+          asmrSettings: {
+            ...INITIAL_APP_STATE.asmrSettings!,
+            ...(parsed.asmrSettings || {}),
+          },
+          playbackProgress: parsed.playbackProgress || {},
+          studioPrefsByDeck: parsed.studioPrefsByDeck || {},
+          stats: {
+            ...INITIAL_APP_STATE.stats,
+            ...(parsed.stats || {}),
+            totalMastered: nextCards.filter((c) => c.mastered).length,
+          },
+        };
+      });
+      void saveDocumentsToIdb(nextDocs);
+      return {
+        ok: true,
+        message: `恢复成功：${nextSubjects.length} 个学科 · ${nextDecks.length} 套卡组 · ${nextCards.length} 张卡片 · ${nextDocs.length} 份文档`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : '导入失败，请检查备份文件',
+      };
+    }
+  };
+
   const handleResetAll = () => {
     setPlayerCardIds(null);
     setPlayerStartCardId(null);
     setState(INITIAL_APP_STATE);
+    void saveDocumentsToIdb(INITIAL_APP_STATE.documents);
     setSheet(null);
   };
 
@@ -858,9 +1247,14 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        {/* Active Screen with Silky Liquid Transition */}
-        <div key={activeTab} className="flex-1 min-h-0 flex flex-col liquid-screen-enter">
-        {activeTab === 'home' && (
+        {/* Persistent Tab Keep-Alive Screens (Preserves scroll, cloze state & continuous audio playback!) */}
+        <div
+          className={
+            activeTab === 'home'
+              ? 'flex-1 min-h-0 flex flex-col liquid-screen-enter'
+              : 'hidden'
+          }
+        >
           <BookshelfView
             subjects={state.subjects}
             activeSubject={activeSubject}
@@ -882,14 +1276,31 @@ export const App: React.FC = () => {
             onOpenMaterials={() => setSheet('materials')}
             onGoImport={() => setActiveTab('import')}
             onOpenDeck={(deckId) => {
+              const targetDeck = state.decks.find((d) => d.id === deckId);
               setPlayerCardIds(null);
-              setState((prev) => ({ ...prev, activeDeckId: deckId }));
+              setPlayerStartCardId(null);
+              setState((prev) => {
+                const switchingSubject =
+                  Boolean(targetDeck) && targetDeck!.subjectId !== prev.activeSubjectId;
+                return {
+                  ...prev,
+                  activeSubjectId: targetDeck ? targetDeck.subjectId : prev.activeSubjectId,
+                  activeSubcategory: switchingSubject ? '全部' : prev.activeSubcategory,
+                  activeDeckId: deckId,
+                };
+              });
               setActiveTab('studio');
             }}
           />
-        )}
+        </div>
 
-        {activeTab === 'import' && (
+        <div
+          className={
+            activeTab === 'import'
+              ? 'flex-1 min-h-0 flex flex-col liquid-screen-enter'
+              : 'hidden'
+          }
+        >
           <ExtractView
             activeSubject={activeSubject}
             activeSubcategory={state.activeSubcategory}
@@ -931,9 +1342,15 @@ export const App: React.FC = () => {
             onSelectAllInChapter={handleSelectAllInChapter}
             onCommitToDeck={handleCommitToDeck}
           />
-        )}
+        </div>
 
-        {activeTab === 'studio' && (
+        <div
+          className={
+            activeTab === 'studio'
+              ? 'flex-1 min-h-0 flex flex-col liquid-screen-enter'
+              : 'hidden'
+          }
+        >
           <StudioView
             activeSubject={activeSubject}
             deck={activeDeck}
@@ -947,7 +1364,11 @@ export const App: React.FC = () => {
               state.ebbinghausByScope?.[`subj:${activeSubject.id}`] ||
               state.ebbinghausIntervals
             }
+            deckPrefs={activeDeck ? state.studioPrefsByDeck?.[activeDeck.id] : undefined}
+            onUpdateDeckPrefs={handleUpdateDeckPrefs}
             onUpdateCard={handleUpdateCard}
+            onRateCard={handleRateCard}
+            onRecordPractice={handleRecordPractice}
             onBatchUpdateCloze={handleBatchUpdateCloze}
             onOpenAiConfig={() => {
               setAiTestStatus(null);
@@ -970,9 +1391,15 @@ export const App: React.FC = () => {
               setActiveTab('player');
             }}
           />
-        )}
+        </div>
 
-        {activeTab === 'player' && (
+        <div
+          className={
+            activeTab === 'player'
+              ? 'flex-1 min-h-0 flex flex-col liquid-screen-enter'
+              : 'hidden'
+          }
+        >
           <PlayerView
             activeSubject={activeSubject}
             activeSubcategory={state.activeSubcategory}
@@ -990,6 +1417,9 @@ export const App: React.FC = () => {
             }
             asmrStories={state.asmrStories || []}
             asmrSettings={state.asmrSettings || INITIAL_APP_STATE.asmrSettings!}
+            playbackProgress={state.playbackProgress}
+            onUpdatePlaybackProgress={handleUpdatePlaybackProgress}
+            onRecordPractice={handleRecordPractice}
             onUpdateAsmrSettings={(next: AsmrSettings) =>
               setState((prev) => ({ ...prev, asmrSettings: next }))
             }
@@ -1054,8 +1484,75 @@ export const App: React.FC = () => {
             onOpenTtsConfig={() => setSheet('tts-config')}
             onGoImport={() => setActiveTab('import')}
           />
-        )}
         </div>
+
+        {/* Floating Global Mini Player Bar (visible when playing in background on non-Player tabs) */}
+        {bgMedia?.isPlaying && activeTab !== 'player' && !kbOpen && !undoToast && (
+          <div
+            className="absolute left-4 right-4 z-[54] flex items-center justify-between gap-2.5 px-3 py-2 rounded-2xl sheet-surface shadow-lg border app-hairline text-xs"
+            style={{ bottom: 'calc(var(--safe-bottom, 0px) + 84px)' }}
+          >
+            <button
+              type="button"
+              onClick={() => setActiveTab('player')}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+            >
+              <div className="flex items-end gap-0.5 h-3.5 shrink-0">
+                <span className="wave-bar w-0.5 h-3.5 rounded-full" style={{ background: 'var(--app-ice)', animationDelay: '0s' }} />
+                <span className="wave-bar w-0.5 h-3.5 rounded-full" style={{ background: 'var(--app-plum)', animationDelay: '0.2s' }} />
+                <span className="wave-bar w-0.5 h-3.5 rounded-full" style={{ background: 'var(--app-ice)', animationDelay: '0.35s' }} />
+              </div>
+              <div className="min-w-0">
+                <div className="font-semibold truncate text-[11px]">{bgMedia.title}</div>
+                <div className="text-[10px] app-text-3 truncate">{bgMedia.subtitle}</div>
+              </div>
+            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => triggerMediaAction('pause')}
+                title="暂停播放"
+                className="w-7 h-7 rounded-full app-ink-bg flex items-center justify-center active:scale-95 transition"
+              >
+                <IconPause className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => triggerMediaAction('next')}
+                title="下一句"
+                className="w-7 h-7 rounded-full ice-surface-2 flex items-center justify-center app-text-2 active:scale-95 transition"
+              >
+                <IconNext className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 5-Second Floating Undo Toast for Merge / Split / Delete */}
+        {undoToast && (
+          <div
+            className="absolute left-4 right-4 z-[55] flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl sheet-surface shadow-lg border app-hairline text-xs"
+            style={{ bottom: 'calc(var(--safe-bottom, 0px) + 86px)' }}
+          >
+            <span className="font-medium truncate">{undoToast.label}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleUndoCards}
+                className="px-3 py-1 rounded-xl app-ink-bg font-semibold"
+              >
+                撤销
+              </button>
+              <button
+                type="button"
+                onClick={() => setUndoToast(null)}
+                className="app-text-3 px-1"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Liquid Glass Water-Drop Gooey Bottom Tab Bar (auto-hides while typing on soft keyboard) */}
         {!kbOpen && <LiquidBottomNav activeTab={activeTab} onChange={setActiveTab} />}
@@ -1276,8 +1773,9 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {/* Interactive & Editable Per-Scope Ebbinghaus Forgetting Curve Modal */}
+        {/* Interactive & Editable Per-Scope Ebbinghaus Forgetting Curve Modal (Lazy-loaded) */}
         {sheet === 'stats' && (
+          <Suspense fallback={null}>
           <EbbinghausModal
             subjects={state.subjects}
             decks={state.decks}
@@ -1299,22 +1797,30 @@ export const App: React.FC = () => {
             }
             onClose={() => setSheet(null)}
             onStartReview={(subjectId, deckId) => {
-              if (subjectId) {
-                setState((prev) => ({
-                  ...prev,
-                  activeSubjectId: subjectId,
-                  activeDeckId: deckId || prev.activeDeckId,
-                }));
-              } else if (deckId) {
-                setState((prev) => ({ ...prev, activeDeckId: deckId }));
+              const targetDeck = deckId ? state.decks.find((d) => d.id === deckId) : null;
+              const resolvedSubjectId = subjectId || targetDeck?.subjectId;
+              if (resolvedSubjectId || deckId) {
+                setState((prev) => {
+                  const switchingSubj =
+                    Boolean(resolvedSubjectId) && resolvedSubjectId !== prev.activeSubjectId;
+                  return {
+                    ...prev,
+                    activeSubjectId: resolvedSubjectId || prev.activeSubjectId,
+                    activeSubcategory: switchingSubj ? '全部' : prev.activeSubcategory,
+                    activeDeckId: deckId || prev.activeDeckId,
+                  };
+                });
               }
               setSheet(null);
               const hasAnyCards = state.cards.some(
-                (c) => (!subjectId || c.subjectId === subjectId) && (!deckId || c.deckId === deckId)
+                (c) =>
+                  (!resolvedSubjectId || c.subjectId === resolvedSubjectId) &&
+                  (!deckId || c.deckId === deckId)
               );
               setActiveTab(hasAnyCards ? 'studio' : 'import');
             }}
           />
+          </Suspense>
         )}
 
         {/* LLM / AI Big-Model API Configuration Sheet (With Auto Model Detection!) */}
@@ -1545,64 +2051,70 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {/* Direct Global Breeze TTS Configuration Sheet (accessible from 管理 AND 朗读!) */}
+        {/* Direct Global Breeze TTS Configuration Sheet (Lazy-loaded, accessible from 管理 AND 朗读!) */}
         {sheet === 'tts-config' && (
-          <TtsConfigModal
-            ttsConfig={state.tts}
-            onUpdateTtsConfig={(tts) => setState((prev) => ({ ...prev, tts }))}
-            onClose={() => setSheet(null)}
-          />
+          <Suspense fallback={null}>
+            <TtsConfigModal
+              ttsConfig={state.tts}
+              onUpdateTtsConfig={(tts) => setState((prev) => ({ ...prev, tts }))}
+              onClose={() => setSheet(null)}
+            />
+          </Suspense>
         )}
 
-        {/* Content & Data Management Center */}
+        {/* Content & Data Management Center (Lazy-loaded) */}
         {sheet === 'manage' && (
-          <ManageCenterModal
-            subjects={state.subjects}
-            documents={state.documents}
-            decks={state.decks}
-            cards={state.cards}
-            voices={state.tts.voices}
-            activeVoiceId={state.tts.activeVoiceId}
-            aiConfigured={Boolean(state.aiExtract.apiKey.trim())}
-            ttsConfigured={Boolean(state.tts.apiUrl.trim() && state.tts.apiKey.trim())}
-            onClose={() => setSheet(null)}
-            onOpenAiConfig={() => {
-              setAiTestStatus(null);
-              setModelDetectMsg(null);
-              setSheet('ai-config');
-            }}
-            onOpenTtsPlayer={() => {
-              setSheet('tts-config');
-            }}
-            onSelectVoice={(voiceId) =>
-              setState((prev) => ({
-                ...prev,
-                tts: { ...prev.tts, activeVoiceId: voiceId },
-              }))
-            }
-            onDeleteVoice={(voiceId) =>
-              setState((prev) => {
-                if (prev.tts.voices.length <= 1) return prev;
-                const nextVoices = prev.tts.voices.filter((v) => v.id !== voiceId);
-                return {
+          <Suspense fallback={null}>
+            <ManageCenterModal
+              subjects={state.subjects}
+              documents={state.documents}
+              decks={state.decks}
+              cards={state.cards}
+              voices={state.tts.voices}
+              activeVoiceId={state.tts.activeVoiceId}
+              aiConfigured={Boolean(state.aiExtract.apiKey.trim())}
+              ttsConfigured={Boolean(state.tts.apiUrl.trim() && state.tts.apiKey.trim())}
+              onClose={() => setSheet(null)}
+              onOpenAiConfig={() => {
+                setAiTestStatus(null);
+                setModelDetectMsg(null);
+                setSheet('ai-config');
+              }}
+              onOpenTtsPlayer={() => {
+                setSheet('tts-config');
+              }}
+              onSelectVoice={(voiceId) =>
+                setState((prev) => ({
                   ...prev,
-                  tts: {
-                    ...prev.tts,
-                    voices: nextVoices,
-                    activeVoiceId:
-                      prev.tts.activeVoiceId === voiceId
-                        ? nextVoices[0]?.id || ''
-                        : prev.tts.activeVoiceId,
-                  },
-                };
-              })
-            }
-            onDeleteDeck={handleDeleteDeck}
-            onDeleteDocument={handleDeleteDocument}
-            onDeleteSubcategory={handleDeleteSubcategory}
-            onDeleteSubject={handleDeleteSubject}
-            onResetAll={handleResetAll}
-          />
+                  tts: { ...prev.tts, activeVoiceId: voiceId },
+                }))
+              }
+              onDeleteVoice={(voiceId) =>
+                setState((prev) => {
+                  if (prev.tts.voices.length <= 1) return prev;
+                  const nextVoices = prev.tts.voices.filter((v) => v.id !== voiceId);
+                  return {
+                    ...prev,
+                    tts: {
+                      ...prev.tts,
+                      voices: nextVoices,
+                      activeVoiceId:
+                        prev.tts.activeVoiceId === voiceId
+                          ? nextVoices[0]?.id || ''
+                          : prev.tts.activeVoiceId,
+                    },
+                  };
+                })
+              }
+              onDeleteDeck={handleDeleteDeck}
+              onDeleteDocument={handleDeleteDocument}
+              onDeleteSubcategory={handleDeleteSubcategory}
+              onDeleteSubject={handleDeleteSubject}
+              onExportBackup={handleExportBackup}
+              onImportBackup={handleImportBackup}
+              onResetAll={handleResetAll}
+            />
+          </Suspense>
         )}
       </div>
     </div>

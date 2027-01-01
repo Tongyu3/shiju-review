@@ -7,6 +7,7 @@ import type {
   SubjectSpace,
 } from '../types';
 import { GooeyTabs } from './GooeyTabs';
+import { pickDefaultSplitIndex } from '../services/cardSplitter';
 import {
   IconArrowRight,
   IconCheck,
@@ -98,6 +99,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   onCommitToDeck,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const scopedDocs = documents.filter((d) => d.subjectId === activeSubject.id);
   const scopedTasks = analyzingTasks.filter((t) => t.subjectId === activeSubject.id);
   const isAnalyzingView = activeSubcategory === ANALYZING_SUBCAT_KEY && scopedTasks.length > 0;
@@ -205,9 +207,9 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
   const handleSplitEditingSentence = () => {
     if (!editingSent) return;
     const raw = editSentText.trim();
-    if (raw.length < 8) return;
+    if (raw.length < 6) return;
 
-    // If the user explicitly pressed Enter to split into lines, split at the first newline
+    // 1) Explicit newline split; 2) Cursor position split; 3) Smart punctuation boundary split
     const lines = raw
       .split(/\n+/)
       .map((l) => l.trim())
@@ -216,12 +218,21 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
     if (lines.length >= 2) {
       parts = [lines[0], lines.slice(1).join(' ')];
     } else {
-      const mid = Math.floor(raw.length / 2);
-      const searchStart = Math.max(4, mid - 16);
-      const searchEnd = Math.min(raw.length - 4, mid + 16);
-      const punctIdx = raw.slice(searchStart, searchEnd).search(/[。！？；，,;、：:]/);
-      const cut = punctIdx >= 0 ? searchStart + punctIdx + 1 : mid;
-      parts = [raw.slice(0, cut).trim(), raw.slice(cut).trim()];
+      const selStart = editTextareaRef.current?.selectionStart ?? 0;
+      const cursorValid = selStart > 0 && selStart < editSentText.length;
+      if (cursorValid) {
+        const leftByCursor = editSentText.slice(0, selStart).trim();
+        const rightByCursor = editSentText.slice(selStart).trim();
+        if (leftByCursor && rightByCursor) {
+          parts = [leftByCursor, rightByCursor];
+        } else {
+          const cut = pickDefaultSplitIndex(raw, editingSent.sentence.clozeTerms || []);
+          parts = [raw.slice(0, cut).trim(), raw.slice(cut).trim()];
+        }
+      } else {
+        const cut = pickDefaultSplitIndex(raw, editingSent.sentence.clozeTerms || []);
+        parts = [raw.slice(0, cut).trim(), raw.slice(cut).trim()];
+      }
     }
 
     if (!parts[0] || !parts[1]) return;
@@ -806,7 +817,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
               <div>
                 <h3 className="text-sm font-semibold">编辑拆句卡片</h3>
                 <p className="text-[11px] app-text-3 mt-0.5">
-                  可直接修改文字；若需拆成两张卡，可在想要分开的位置换行后点「拆成两卡」
+                  把光标点在想分开的位置或换行，再点「拆成两卡」（关键词自动保留）
                 </p>
               </div>
               <button
@@ -847,6 +858,7 @@ export const ExtractView: React.FC<ExtractViewProps> = ({
             <div className="space-y-1.5">
               <div className="app-text-2 font-medium">背诵句子内容</div>
               <textarea
+                ref={editTextareaRef}
                 rows={5}
                 value={editSentText}
                 onChange={(e) => setEditSentText(e.target.value)}

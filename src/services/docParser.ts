@@ -542,93 +542,197 @@ export async function refineChaptersWithAI(
   aiConfig: AiExtractConfig,
   subcategory: string,
   onProgress?: ParseProgressCallback
-): Promise<ExtractedChapter[]> {
+): Promise<{ chapters: ExtractedChapter[]; partialNotice?: string }> {
   if (!aiConfig.enabled || !aiConfig.apiUrl.trim() || !aiConfig.apiKey.trim()) {
-    return chapters;
+    return { chapters };
   }
 
-  onProgress?.(`正在调用大模型 (${aiConfig.model || '默认模型'}) 智能提炼必背句...`, 78);
+  // Partition chapters into safe chunks (~6,500 chars each) so long 50+ page PDFs/PPTs are NEVER truncated!
+  const MAX_CHUNK_CHARS = 6500;
+  const batches: ExtractedChapter[][] = [];
+  let currentBatch: ExtractedChapter[] = [];
+  let currentLen = 0;
 
-  const rawText = chapters
-    .map((c) => `【${c.fullTitle}】\n` + c.sentences.map((s) => s.text).join('\n'))
-    .join('\n\n')
-    .slice(0, 12000);
+  for (const ch of chapters) {
+    const chFullText = `【${ch.fullTitle}】\n` + ch.sentences.map((s) => s.text).join('\n');
+    if (chFullText.length > MAX_CHUNK_CHARS && ch.sentences.length > 1) {
+      // Flush previous batch first
+      if (currentBatch.length > 0) {
+        batches.push(currentBatch);
+        currentBatch = [];
+        currentLen = 0;
+      }
+      // Sub-slice an extra-long single chapter into sentence groups
+      let subSents: ExtractedSentence[] = [];
+      let subLen = ch.fullTitle.length + 6;
+      for (const s of ch.sentences) {
+        if (subSents.length > 0 && subLen + s.text.length + 1 > MAX_CHUNK_CHARS) {
+          batches.push([{ ...ch, sentences: subSents }]);
+          subSents = [];
+          subLen = ch.fullTitle.length + 6;
+        }
+        subSents.push(s);
+        subLen += s.text.length + 1;
+      }
+      if (subSents.length > 0) {
+        batches.push([{ ...ch, sentences: subSents }]);
+      }
+      continue;
+    }
 
-  const res = await callLlmChat(
-    aiConfig.apiUrl.trim(),
-    aiConfig.apiKey.trim(),
-    {
-      model: aiConfig.model || 'deepseek-chat',
-      temperature: 0.2,
-      messages: [
+    if (currentBatch.length > 0 && currentLen + chFullText.length > MAX_CHUNK_CHARS) {
+      batches.push(currentBatch);
+      currentBatch = [];
+      currentLen = 0;
+    }
+    currentBatch.push(ch);
+    currentLen += chFullText.length + 2;
+  }
+  if (currentBatch.length > 0) {
+    batches.push(currentBatch);
+  }
+
+  const finalChapters: ExtractedChapter[] = [];
+  let failedBatches = 0;
+  let succeededBatches = 0;
+  let globalIdx = 0;
+
+  for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+    const batch = batches[bIdx];
+    const pct = 72 + Math.round(((bIdx + 0.5) / Math.max(1, batches.length)) * 24);
+    onProgress?.(
+      batches.length > 1
+        ? `大模型 (${aiConfig.model || '默认'}) 正在分片提炼第 ${bIdx + 1} / ${batches.length} 部分...`
+        : `正在调用大模型 (${aiConfig.model || '默认模型'}) 智能提炼必背句...`,
+      pct
+    );
+
+    const rawText = batch
+      .map((c) => `【${c.fullTitle}】\n` + c.sentences.map((s) => s.text).join('\n'))
+      .join('\n\n');
+
+    try {
+      const res = await callLlmChat(
+        aiConfig.apiUrl.trim(),
+        aiConfig.apiKey.trim(),
         {
-          role: 'system',
-          content:
-            '你是大学生考试复习助手。请从用户提供的课件纯文本中，按原有章节结构只提炼真正需要背诵的核心知识点独立短句（每张卡片只放1条独立知识点，绝不把多个要点堆在一起），同时为每句标出 2~5 个按重要性排序的完整核心考点词（keywords，必须原样出现在句中，绝不截断词语，不选“又称/是指/的是”等虚词）。严格剔除：章节标题、小标题、数学/物理/化学公式、页眉页脚、目录、以及任何图片/图表/图解说明（如“图1”“示意图”“见下图”）。只返回严格 JSON 数组，格式：[{"chapter":"章节名","sentences":[{"text":"单条独立背诵句","tag":"核心定义/高频考点/方法论","keywords":["完整考点词1","完整考点词2"]}]}]。不要输出其他文字。',
+          model: aiConfig.model || 'deepseek-chat',
+          temperature: 0.2,
+          messages: [
+            {
+              role: 'system',
+              content:
+                '你是大学生考试复习助手。请从用户提供的课件纯文本中，按原有章节结构只提炼真正需要背诵的核心知识点独立短句（每张卡片只放1条独立知识点，绝不把多个要点堆在一起），同时为每句标出 2~5 个按重要性排序的完整核心考点词（keywords，必须原样出现在句中，绝不截断词语，不选“又称/是指/的是”等虚词）。严格剔除：章节标题、小标题、数学/物理/化学公式、页眉页脚、目录、以及任何图片/图表/图解说明（如“图1”“示意图”“见下图”）。只返回严格 JSON 数组，格式：[{"chapter":"章节名","sentences":[{"text":"单条独立背诵句","tag":"核心定义/高频考点/方法论","keywords":["完整考点词1","完整考点词2"]}]}]。不要输出其他文字。',
+            },
+            { role: 'user', content: rawText },
+          ],
         },
-        { role: 'user', content: rawText },
-      ],
-    },
-    45000
-  );
+        55000
+      );
 
-  if (!res.ok) {
-    throw new Error(`AI 提炼返回状态码 ${res.status}`);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+
+      const data = res.data as { choices?: Array<{ message?: { content?: string } }> };
+      const content: string = data?.choices?.[0]?.message?.content || '';
+      const jsonMatch = content.match(/\[[\s\S]*\]/);
+      if (!jsonMatch) {
+        throw new Error('JSON 解析为空');
+      }
+
+      const parsed = JSON.parse(jsonMatch[0]) as Array<{
+        chapter: string;
+        sentences: Array<{ text: string; tag?: string; keywords?: string[] }>;
+      }>;
+
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        throw new Error('返回章节为空');
+      }
+
+      const batchChapters = parsed
+        .map((ch) => {
+          const idx = globalIdx++;
+          const chId = `ch_ai_${Date.now()}_${bIdx}_${idx}`;
+          const fullTitle = ch.chapter || `第${idx + 1}章`;
+          const sentences: ExtractedSentence[] = (ch.sentences || [])
+            .map((s) => {
+              const text = sanitizePureText(s?.text || '');
+              const clozeTerms = Array.isArray(s?.keywords)
+                ? Array.from(
+                    new Set(
+                      s.keywords
+                        .map((k) => String(k || '').trim())
+                        .filter((k) => k.length >= 2 && text.includes(k))
+                    )
+                  )
+                : [];
+              return { text, tag: s?.tag || '必背考点', clozeTerms };
+            })
+            .filter((s) => s.text.length >= 8 && !isPureTitleOrNoise(s.text))
+            .map((s, sIdx) => ({
+              id: `s_ai_${Date.now()}_${bIdx}_${idx}_${sIdx}`,
+              text: s.text,
+              pageHint: 'AI提炼',
+              tag: s.tag,
+              subcategory: subcategory === '全部' ? '默认' : subcategory,
+              selected: true,
+              isKeyPoint: true,
+              chapterId: chId,
+              chapterTitle: fullTitle,
+              clozeTerms: s.clozeTerms,
+            }));
+          return {
+            id: chId,
+            shortTitle: makeShortChapterTitle(fullTitle, idx),
+            fullTitle,
+            sentences,
+          };
+        })
+        .filter((ch) => ch.sentences.length > 0);
+
+      if (batchChapters.length > 0) {
+        // Merge consecutive chapters with the exact same title (from sub-sliced oversized chapters)
+        for (const ch of batchChapters) {
+          const prev = finalChapters[finalChapters.length - 1];
+          if (prev && prev.fullTitle === ch.fullTitle) {
+            prev.sentences.push(
+              ...ch.sentences.map((s) => ({
+                ...s,
+                chapterId: prev.id,
+                chapterTitle: prev.fullTitle,
+              }))
+            );
+          } else {
+            finalChapters.push(ch);
+          }
+        }
+        succeededBatches += 1;
+      } else {
+        failedBatches += 1;
+        finalChapters.push(...batch);
+      }
+    } catch {
+      // Never lose content! Keep local extracted chapters for any failed batch.
+      failedBatches += 1;
+      finalChapters.push(...batch);
+    }
   }
 
-  const data = res.data as { choices?: Array<{ message?: { content?: string } }> };
-  const content: string = data?.choices?.[0]?.message?.content || '';
-  const jsonMatch = content.match(/\[[\s\S]*\]/);
-  if (!jsonMatch) return chapters;
+  onProgress?.('正在汇总各分片提炼结果...', 97);
 
-  const parsed = JSON.parse(jsonMatch[0]) as Array<{
-    chapter: string;
-    sentences: Array<{ text: string; tag?: string; keywords?: string[] }>;
-  }>;
+  if (succeededBatches === 0) {
+    throw new Error('所有分片 AI 提炼均未返回有效结果');
+  }
 
-  if (!Array.isArray(parsed) || parsed.length === 0) return chapters;
+  const partialNotice =
+    failedBatches > 0
+      ? `已完成 ${succeededBatches}/${batches.length} 个分片 AI 提炼，其余 ${failedBatches} 个分片已自动保留本地纯文本拆句，零内容丢失。`
+      : batches.length > 1
+      ? `已分 ${batches.length} 片完整提炼全本课件，无字数截断。`
+      : undefined;
 
-  onProgress?.('正在整理大模型提炼结果并过滤公式/图解...', 94);
-
-  return parsed
-    .map((ch, idx) => {
-      const chId = `ch_ai_${Date.now()}_${idx}`;
-      const fullTitle = ch.chapter || `第${idx + 1}章`;
-      const sentences: ExtractedSentence[] = (ch.sentences || [])
-        .map((s) => {
-          const text = sanitizePureText(s?.text || '');
-          const clozeTerms = Array.isArray(s?.keywords)
-            ? Array.from(
-                new Set(
-                  s.keywords
-                    .map((k) => String(k || '').trim())
-                    .filter((k) => k.length >= 2 && text.includes(k))
-                )
-              )
-            : [];
-          return { text, tag: s?.tag || '必背考点', clozeTerms };
-        })
-        .filter((s) => s.text.length >= 8 && !isPureTitleOrNoise(s.text))
-        .map((s, sIdx) => ({
-          id: `s_ai_${Date.now()}_${idx}_${sIdx}`,
-          text: s.text,
-          pageHint: 'AI提炼',
-          tag: s.tag,
-          subcategory: subcategory === '全部' ? '默认' : subcategory,
-          selected: true,
-          isKeyPoint: true,
-          chapterId: chId,
-          chapterTitle: fullTitle,
-          clozeTerms: s.clozeTerms,
-        }));
-      return {
-        id: chId,
-        shortTitle: makeShortChapterTitle(fullTitle, idx),
-        fullTitle,
-        sentences,
-      };
-    })
-    .filter((ch) => ch.sentences.length > 0);
+  return { chapters: finalChapters, partialNotice };
 }
 
 export async function parseUploadedDocument(
@@ -670,9 +774,17 @@ export async function parseUploadedDocument(
 
   if (aiConfig?.enabled && aiConfig.apiKey.trim()) {
     try {
-      const refined = await refineChaptersWithAI(chapters, aiConfig, subcategory, onProgress);
+      const { chapters: refined, partialNotice } = await refineChaptersWithAI(
+        chapters,
+        aiConfig,
+        subcategory,
+        onProgress
+      );
       if (refined.length > 0) {
         chapters = refined;
+      }
+      if (partialNotice) {
+        aiNotice = partialNotice;
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '连接失败';
@@ -708,7 +820,42 @@ export function parsePastedTextDocument(
     .filter(Boolean)
     .map((line, idx) => ({ text: line, pageHint: `L.${idx + 1}` }));
 
-  const chapters = buildChaptersFromBlocks(blocks, subcategory);
+  let chapters = buildChaptersFromBlocks(blocks, subcategory);
+
+  // Fallback for short pasted notes: preserve sanitized lines >= 4 chars instead of returning an empty doc
+  if (chapters.every((ch) => ch.sentences.length === 0)) {
+    const now = Date.now();
+    const chId = `ch_paste_${now}`;
+    const fullTitle = '第一章 · 粘贴笔记摘录';
+    const fallbackSentences: ExtractedSentence[] = blocks
+      .map((b) => ({ text: sanitizePureText(b.text), pageHint: b.pageHint }))
+      .filter((b) => b.text.length >= 4)
+      .map((b, idx) => {
+        const { tag } = detectTag(b.text);
+        return {
+          id: `s_paste_${now}_${idx}`,
+          text: b.text,
+          pageHint: b.pageHint,
+          tag,
+          subcategory: subcategory === '全部' ? '默认' : subcategory,
+          selected: true,
+          isKeyPoint: true,
+          chapterId: chId,
+          chapterTitle: fullTitle,
+        };
+      });
+    if (fallbackSentences.length > 0) {
+      chapters = [
+        {
+          id: chId,
+          shortTitle: '第1章',
+          fullTitle,
+          sentences: fallbackSentences,
+        },
+      ];
+    }
+  }
+
   return {
     id: `doc_paste_${Date.now()}`,
     subjectId,

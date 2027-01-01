@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AiExtractConfig,
+  AsmrBlendStyle,
+  AsmrMoodKey,
   AsmrPersona,
   AsmrSegment,
   AsmrSettings,
   AsmrStory,
+  PlaybackProgress,
   StudyCard,
   StudyDeck,
   SubjectSpace,
@@ -12,8 +15,25 @@ import type {
   TtsConfig,
 } from '../types';
 import { ambientAudio, type AmbientPreset } from '../services/ambientAudio';
-import { generateAsmrStory, pickFreshMixedCards } from '../services/asmrService';
-import { speakCardSentence, stopAllPlayback } from '../services/ttsService';
+import {
+  ASMR_BLEND_STYLES,
+  ASMR_MOOD_LIST,
+  ASMR_MOOD_PROFILES,
+  generateAsmrStory,
+  getActDisplayMeta,
+  inferAsmrMood,
+  pickFreshMixedCards,
+  resolveAsmrSegmentTone,
+} from '../services/asmrService';
+import {
+  clearMediaSession,
+  notifyPlaybackPreempted,
+  prefetchCardSentence,
+  speakCardSentence,
+  stopAllPlayback,
+  subscribeMediaActions,
+  syncMediaSession,
+} from '../services/ttsService';
 import {
   IconCheck,
   IconEdit,
@@ -42,6 +62,10 @@ interface AsmrViewProps {
   activePersonaId: string;
   stories: AsmrStory[];
   settings: AsmrSettings;
+  playbackProgress?: PlaybackProgress;
+  isActiveMode?: boolean;
+  onUpdatePlaybackProgress: (patch: Partial<PlaybackProgress>) => void;
+  onRecordPractice: (cardIds: string[], source: 'cloze' | 'audio') => void;
   onUpdateSettings: (next: AsmrSettings) => void;
   onSelectPersona: (personaId: string) => void;
   onSavePersona: (persona: AsmrPersona) => void;
@@ -53,12 +77,6 @@ interface AsmrViewProps {
   onOpenTtsConfig: () => void;
   onGoImport: () => void;
 }
-
-const ACT_LABELS: Record<AsmrSegment['act'], { title: string; badgeClass: string }> = {
-  intro: { title: '第一幕 · 入戏', badgeClass: 'app-plum-soft' },
-  tease: { title: '第二幕 · 断续渗透', badgeClass: 'app-amber-soft' },
-  recap: { title: '第三幕 · 终局串联', badgeClass: 'app-ice-soft' },
-};
 
 const TEASE_OPTIONS: Array<{ key: TeaseLevel; label: string; desc: string }> = [
   { key: 'subtle', label: '克制', desc: '温柔电台低语' },
@@ -86,6 +104,10 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
   activePersonaId,
   stories,
   settings,
+  playbackProgress,
+  isActiveMode = true,
+  onUpdatePlaybackProgress,
+  onRecordPractice,
   onUpdateSettings,
   onSelectPersona,
   onSavePersona,
@@ -143,13 +165,28 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
   const [showCardPicker, setShowCardPicker] = useState(false);
   const [showAsmrSettings, setShowAsmrSettings] = useState(false);
 
-  // Story selection & generation state
-  const [activeStoryId, setActiveStoryId] = useState<string>('');
+  // Story selection & generation state (restored from saved playbackProgress)
+  const [activeStoryId, setActiveStoryId] = useState<string>(
+    playbackProgress?.asmrStoryId || ''
+  );
   const [isGenerating, setIsGenerating] = useState(false);
   const [genNotice, setGenNotice] = useState<string | null>(null);
 
-  // Playback state
-  const [segIndex, setSegIndex] = useState(0);
+  // Playback state (tagged with storyId so switching stories NEVER overwrites another story's saved position)
+  const [segState, setSegState] = useState<{ storyId: string; index: number }>(() => {
+    const savedId = playbackProgress?.asmrStoryId || '';
+    if (savedId && playbackProgress?.asmrSegByStory?.[savedId] != null) {
+      return { storyId: savedId, index: Math.max(0, playbackProgress.asmrSegByStory[savedId]) };
+    }
+    return { storyId: savedId, index: 0 };
+  });
+  const segIndex = segState.index;
+  const setSegIndex = (nextIdx: number, storyIdOverride?: string) => {
+    setSegState({
+      storyId: storyIdOverride ?? asmrStateRef.current.activeStory?.id ?? '',
+      index: nextIdx,
+    });
+  };
   const [isPlaying, setIsPlaying] = useState(false);
   const [stageText, setStageText] = useState('就绪 · 点击播放开启耳边伴读');
   const [pauseCountdown, setPauseCountdown] = useState<number | null>(null);
@@ -160,19 +197,24 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
   const [editingPersona, setEditingPersona] = useState<AsmrPersona | null>(null);
   const [pName, setPName] = useState('');
   const [pNick, setPNick] = useState('');
+  const [pVoiceStyle, setPVoiceStyle] = useState('');
   const [pDesc, setPDesc] = useState('');
   const [pTease, setPTease] = useState<TeaseLevel>('playful');
 
-  // Segment text inline editor modal
+  // Segment text & auto-tone inline editor modal
   const [editingSeg, setEditingSeg] = useState<AsmrSegment | null>(null);
   const [segEditText, setSegEditText] = useState('');
   const [segEditCue, setSegEditCue] = useState('');
+  const [segEditMood, setSegEditMood] = useState<AsmrMoodKey>('whisper');
+  const [segEditToneDir, setSegEditToneDir] = useState('');
+  const [segEditRate, setSegEditRate] = useState(0.9);
 
   // Two-tap confirm key for deleting personas / stories
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
 
   const playSessionRef = useRef(0);
   const pauseTimerRef = useRef<number | null>(null);
+  const lastStoryIdRef = useRef<string>('');
 
   // Keep default selected cards synced to current partition pool (auto-picks fresh mix)
   useEffect(() => {
@@ -201,11 +243,101 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
 
   const currentSeg = activeStory?.segments[segIndex] || activeStory?.segments[0] || null;
 
+  const asmrStateRef = useRef({
+    activeStory,
+    activePersona,
+    settings,
+    segIndex,
+    isPlaying,
+    isActiveMode,
+    ttsConfig,
+    ambientPreset,
+    ambientVol,
+  });
+  asmrStateRef.current = {
+    activeStory,
+    activePersona,
+    settings,
+    segIndex,
+    isPlaying,
+    isActiveMode,
+    ttsConfig,
+    ambientPreset,
+    ambientVol,
+  };
+
+  // Restore saved segment index when switching to a different ASMR story
   useEffect(() => {
-    if (activeStory && segIndex >= activeStory.segments.length) {
-      setSegIndex(0);
+    const nextId = activeStory?.id || '';
+    if (nextId && nextId !== lastStoryIdRef.current) {
+      lastStoryIdRef.current = nextId;
+      const savedSeg = playbackProgress?.asmrSegByStory?.[nextId];
+      const nextIdx =
+        savedSeg != null && activeStory
+          ? Math.max(0, Math.min(activeStory.segments.length - 1, savedSeg))
+          : 0;
+      setSegState({ storyId: nextId, index: nextIdx });
     }
-  }, [activeStory?.id, activeStory?.segments.length]);
+  }, [activeStory?.id]);
+
+  useEffect(() => {
+    if (activeStory && segState.index >= activeStory.segments.length) {
+      setSegState({ storyId: activeStory.id, index: 0 });
+    }
+  }, [activeStory?.id, activeStory?.segments.length, segState.index]);
+
+  // Persist active ASMR story & segment index ONLY when segState matches activeStory
+  useEffect(() => {
+    if (!activeStory?.id || segState.storyId !== activeStory.id) return;
+    const prevStoryId = playbackProgress?.asmrStoryId;
+    const prevSeg = playbackProgress?.asmrSegByStory?.[activeStory.id];
+    if (prevStoryId !== activeStory.id || prevSeg !== segState.index) {
+      onUpdatePlaybackProgress({
+        asmrStoryId: activeStory.id,
+        asmrSegByStory: {
+          ...(playbackProgress?.asmrSegByStory || {}),
+          [activeStory.id]: segState.index,
+        },
+      });
+    }
+  }, [activeStory?.id, segState.storyId, segState.index]);
+
+  // Stop cleanly if Studio inline speaker or Standard player preempts playback
+  useEffect(() => {
+    const onPreempt = (ev: Event) => {
+      const src = (ev as CustomEvent<{ source?: string }>).detail?.source;
+      if (src !== 'asmr') {
+        const wasPlaying = asmrStateRef.current.isPlaying;
+        playSessionRef.current += 1;
+        if (pauseTimerRef.current) {
+          window.clearTimeout(pauseTimerRef.current);
+          pauseTimerRef.current = null;
+        }
+        ambientAudio.stop();
+        setIsPlaying(false);
+        setPauseCountdown(null);
+        // Release foreground/WakeLock when Studio inline speaker or Test preempts ASMR
+        if (wasPlaying && src !== 'player') {
+          const st = asmrStateRef.current.activeStory;
+          const seg = st?.segments[asmrStateRef.current.segIndex];
+          if (st && seg) {
+            syncMediaSession({
+              title: `${st.title} (${asmrStateRef.current.segIndex + 1}/${st.segments.length})`,
+              subtitle: seg.spokenText,
+              isPlaying: false,
+              mode: 'asmr',
+            });
+          } else {
+            clearMediaSession();
+          }
+        }
+      }
+    };
+    window.addEventListener('shiju-playback-preempted', onPreempt);
+    return () => {
+      window.removeEventListener('shiju-playback-preempted', onPreempt);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -213,10 +345,11 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
       if (pauseTimerRef.current) window.clearTimeout(pauseTimerRef.current);
       stopAllPlayback();
       ambientAudio.stop();
+      clearMediaSession();
     };
   }, []);
 
-  const stopStoryPlayback = () => {
+  const stopStoryPlayback = (clearNotification = false) => {
     playSessionRef.current += 1;
     if (pauseTimerRef.current) {
       window.clearTimeout(pauseTimerRef.current);
@@ -227,6 +360,20 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
     setIsPlaying(false);
     setPauseCountdown(null);
     setStageText('已暂停');
+    if (clearNotification) {
+      clearMediaSession();
+    } else {
+      const st = asmrStateRef.current.activeStory;
+      const seg = st?.segments[asmrStateRef.current.segIndex];
+      if (st && seg) {
+        syncMediaSession({
+          title: `${st.title} (${asmrStateRef.current.segIndex + 1}/${st.segments.length})`,
+          subtitle: seg.spokenText,
+          isPlaying: false,
+          mode: 'asmr',
+        });
+      }
+    }
   };
 
   const playFromSegment = async (
@@ -236,75 +383,193 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
   ) => {
     const seg = story.segments[startIdx];
     if (!seg) {
-      stopStoryPlayback();
+      stopStoryPlayback(true);
       setStageText('整段 ASMR 伴读已完成');
       return;
     }
 
+    notifyPlaybackPreempted('asmr');
     const sessionId = ++playSessionRef.current;
-    setSegIndex(startIdx);
+    if (pauseTimerRef.current) {
+      window.clearTimeout(pauseTimerRef.current);
+      pauseTimerRef.current = null;
+    }
+    setSegIndex(startIdx, story.id);
     setIsPlaying(true);
     setPauseCountdown(null);
 
-    if (ambientPreset !== 'off') {
-      ambientAudio.start(ambientPreset, ambientVol);
+    const {
+      ttsConfig: activeTts,
+      ambientPreset: curAmbient,
+      ambientVol: curVol,
+      activePersona: curPersona,
+      settings: curSettings,
+    } = asmrStateRef.current;
+
+    if (curAmbient !== 'off') {
+      ambientAudio.start(curAmbient, curVol);
     }
 
+    const prevSeg = startIdx > 0 ? story.segments[startIdx - 1] : null;
+    const segTone = resolveAsmrSegmentTone(
+      seg,
+      curPersona,
+      curSettings,
+      story.blendStyle,
+      prevSeg
+    );
     const activeVoiceName =
-      ttsConfig.voices.find((v) => v.id === ttsConfig.activeVoiceId)?.name || '当前音色';
+      activeTts.voices.find((v) => v.id === activeTts.activeVoiceId)?.name || '当前音色';
+
+    syncMediaSession({
+      title: `${story.title} (${startIdx + 1}/${story.segments.length})`,
+      subtitle: `[${segTone.label}] ${seg.spokenText}`,
+      isPlaying: true,
+      mode: 'asmr',
+    });
 
     try {
-      // Slightly gentler speed (0.94x relative) for natural late-night whisper cadence
-      const asmrTtsConfig: TtsConfig = {
-        ...ttsConfig,
-        speed: Math.max(0.75, Math.min(1.3, Number((ttsConfig.speed * 0.95).toFixed(2)))),
-      };
+      // Aggressive 2-step lookahead prefetch so upcoming chapters are ALREADY cached before this chapter ends!
+      for (let offset = 1; offset <= 2; offset++) {
+        const upcomingIdx = startIdx + offset;
+        if (upcomingIdx < story.segments.length) {
+          const upcomingSeg = story.segments[upcomingIdx];
+          const priorSeg = story.segments[upcomingIdx - 1] || null;
+          if (upcomingSeg) {
+            const upcomingTone = resolveAsmrSegmentTone(
+              upcomingSeg,
+              curPersona,
+              curSettings,
+              story.blendStyle,
+              priorSeg
+            );
+            prefetchCardSentence(upcomingSeg.spokenText, activeTts, upcomingTone);
+          }
+        }
+      }
 
-      const res = await speakCardSentence(seg.spokenText, asmrTtsConfig, {
+      const toneTagText = `${activeVoiceName} · ${segTone.label} ${segTone.rateFactor.toFixed(2)}x`;
+      const res = await speakCardSentence(seg.spokenText, activeTts, {
         forceRegenerate,
+        toneOverride: segTone,
         onStage: (st) => {
           if (playSessionRef.current !== sessionId) return;
-          if (st === 'cache') setStageText(`「${activeVoiceName}」本地缓存播放中（零额度）`);
-          else if (st === 'generating') setStageText(`「${activeVoiceName}」正在合成第 ${startIdx + 1} 幕语音...`);
-          else if (st === 'playing') setStageText(`「${activeVoiceName}」贴耳朗读中（已存入缓存）`);
-          else setStageText('系统语音朗读中...');
+          if (st === 'cache') setStageText(`「${toneTagText}」无缝连播中（零额度缓存）`);
+          else if (st === 'generating') setStageText(`「${toneTagText}」正在按连贯情绪合成第 ${startIdx + 1} 章...`);
+          else if (st === 'playing') setStageText(`「${toneTagText}」贴耳连贯朗读中（已入缓存）`);
+          else setStageText(`系统语音 · ${segTone.label} 连贯朗读中...`);
         },
       });
 
       if (playSessionRef.current !== sessionId) return;
+      if ((seg.act === 'tease' || seg.act === 'recap') && story.cardIds.length > 0) {
+        onRecordPractice(story.cardIds, 'audio');
+      }
       if (res.breezeError) {
         setStageText(`外接语音未连通(${res.breezeError})，已用系统语音续读`);
       }
 
-      // Dramatic breathing / recall pause after this line
-      const gapSec = Math.max(1, Math.round(seg.pauseAfterSec || 2));
+      // Continuous seamless transition between chapters (no jarring 2-3s silence unless quiz recall pause!)
       if (startIdx < story.segments.length - 1) {
-        for (let s = gapSec; s >= 1; s--) {
-          if (playSessionRef.current !== sessionId) return;
-          setPauseCountdown(s);
-          setStageText(
-            seg.act === 'tease' ? `留白 ${s}s · 闭眼接一下刚才的考点...` : `轻呼吸停顿 ${s}s...`
-          );
+        const seamless = curSettings.seamlessFlow !== false;
+        const explicitQuizPause =
+          story.blendStyle === 'roleplay_quiz' && (seg.pauseAfterSec || 0) > 0
+            ? Math.round(seg.pauseAfterSec)
+            : 0;
+        const gapSec = seamless
+          ? explicitQuizPause
+          : Math.max(0, Math.round(seg.pauseAfterSec ?? 1));
+
+        if (gapSec > 0) {
+          for (let s = gapSec; s >= 1; s--) {
+            if (playSessionRef.current !== sessionId) return;
+            setPauseCountdown(s);
+            setStageText(`留白 ${s}s · 闭眼接一下刚才的考点...`);
+            await new Promise<void>((resolve) => {
+              pauseTimerRef.current = window.setTimeout(resolve, 1000);
+            });
+          }
+          setPauseCountdown(null);
+        } else {
+          // Tiny natural 220ms breath between chapters so audio feels like one unbroken take
           await new Promise<void>((resolve) => {
-            pauseTimerRef.current = window.setTimeout(resolve, 1000);
+            pauseTimerRef.current = window.setTimeout(resolve, 220);
           });
         }
-        setPauseCountdown(null);
+
         if (playSessionRef.current !== sessionId) return;
         playFromSegment(story, startIdx + 1, false);
       } else {
         ambientAudio.stop();
         setIsPlaying(false);
         setStageText('今晚的剧情伴读已完成，知识点已经串好啦');
+        syncMediaSession({
+          title: `${story.title} · 已完成`,
+          subtitle: seg.spokenText,
+          isPlaying: false,
+          mode: 'asmr',
+        });
       }
     } catch (err) {
       if (playSessionRef.current === sessionId) {
         ambientAudio.stop();
         setIsPlaying(false);
         setStageText(err instanceof Error ? err.message : '朗读已中断');
+        syncMediaSession({
+          title: story.title,
+          subtitle: seg.spokenText,
+          isPlaying: false,
+          mode: 'asmr',
+        });
       }
     }
   };
+
+  // Handle Android notification bar / lockscreen / Bluetooth MediaSession controls for ASMR
+  useEffect(() => {
+    return subscribeMediaActions((action) => {
+      const snap = asmrStateRef.current;
+      if (!snap.isActiveMode) return;
+      const story = snap.activeStory;
+      if (!story || story.segments.length === 0) return;
+      if (action === 'play') {
+        if (!snap.isPlaying) playFromSegment(story, snap.segIndex, false);
+      } else if (action === 'pause') {
+        if (snap.isPlaying) stopStoryPlayback(false);
+      } else if (action === 'toggle') {
+        if (snap.isPlaying) stopStoryPlayback(false);
+        else playFromSegment(story, snap.segIndex, false);
+      } else if (action === 'prev') {
+        const prev = Math.max(0, snap.segIndex - 1);
+        if (snap.isPlaying) {
+          playFromSegment(story, prev, false);
+        } else {
+          setSegIndex(prev);
+          syncMediaSession({
+            title: `${story.title} (${prev + 1}/${story.segments.length})`,
+            subtitle: story.segments[prev]?.spokenText || '',
+            isPlaying: false,
+            mode: 'asmr',
+          });
+        }
+      } else if (action === 'next') {
+        const next = Math.min(story.segments.length - 1, snap.segIndex + 1);
+        if (snap.isPlaying) {
+          playFromSegment(story, next, false);
+        } else {
+          setSegIndex(next);
+          syncMediaSession({
+            title: `${story.title} (${next + 1}/${story.segments.length})`,
+            subtitle: story.segments[next]?.spokenText || '',
+            isPlaying: false,
+            mode: 'asmr',
+          });
+        }
+      } else if (action === 'stop') {
+        stopStoryPlayback(true);
+      }
+    });
+  }, []);
 
   const handleGenerate = async (shuffleFirst = false) => {
     if (partitionPool.length === 0) return;
@@ -335,7 +600,7 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
       );
       onSaveStory(story);
       setActiveStoryId(story.id);
-      setSegIndex(0);
+      setSegIndex(0, story.id);
       setStageText(
         shuffleFirst
           ? `已打乱「${scopeLabel}」混搭出全新剧本，点击播放开听`
@@ -354,12 +619,14 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
       id: `persona_custom_${Date.now()}`,
       name: '',
       userNickname: '',
+      voiceStyle: '',
       personality: '',
       teaseLevel: 'playful',
       isCustom: true,
     });
     setPName('');
     setPNick('你');
+    setPVoiceStyle('');
     setPDesc('');
     setPTease('playful');
   };
@@ -368,6 +635,7 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
     setEditingPersona(persona);
     setPName(persona.name);
     setPNick(persona.userNickname);
+    setPVoiceStyle(persona.voiceStyle || '');
     setPDesc(persona.personality);
     setPTease(persona.teaseLevel);
   };
@@ -460,9 +728,16 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
           })}
         </div>
 
-        <p className="text-[11px] app-text-3 leading-relaxed line-clamp-2">
-          称呼「{activePersona.userNickname || '你'}」· {activePersona.personality}
-        </p>
+        <div className="space-y-1">
+          {activePersona.voiceStyle && (
+            <p className="text-[11px] app-ice leading-relaxed line-clamp-1">
+              声线质感：{activePersona.voiceStyle}
+            </p>
+          )}
+          <p className="text-[11px] app-text-3 leading-relaxed line-clamp-2">
+            称呼「{activePersona.userNickname || '你'}」· {activePersona.personality}
+          </p>
+        </div>
       </div>
 
       {/* 2. Knowledge Card Partition Pool + Shuffle & Generate Story Actions */}
@@ -528,6 +803,33 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
             </div>
           </div>
 
+          {/* Narrative Blending Style Quick Switcher (1-tap switch before generating) */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] app-text-3 px-0.5">
+              <span>知识点融入方式</span>
+              <span className="app-ice">
+                {settings.autoVoiceTone !== false ? '逐幕自动语气已开启' : '固定柔和语气'}
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {ASMR_BLEND_STYLES.map((st) => {
+                const active = (settings.blendStyle || 'story_weave') === st.key;
+                return (
+                  <button
+                    key={st.key}
+                    type="button"
+                    onClick={() => onUpdateSettings({ ...settings, blendStyle: st.key })}
+                    className={`py-1.5 px-1 rounded-xl text-[11px] font-medium transition text-center ${
+                      active ? 'app-ink-bg font-semibold' : 'ice-surface-2 app-text-2'
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -584,7 +886,6 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
                   onClick={() => {
                     stopStoryPlayback();
                     setActiveStoryId(st.id);
-                    setSegIndex(0);
                     setConfirmKey(null);
                   }}
                   className="pl-2.5 pr-1.5 py-1.5 truncate max-w-[180px]"
@@ -612,17 +913,35 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
       )}
 
       {/* 4. Active Immersive ASMR Stage Card + Ambient Mixer + Editable Script */}
-      {activeStory && currentSeg && (
+      {activeStory && currentSeg && (() => {
+        const currentActMeta = getActDisplayMeta(currentSeg.act, activeStory.blendStyle);
+        const prevSegForStage = segIndex > 0 ? activeStory.segments[segIndex - 1] : null;
+        const currentTone = resolveAsmrSegmentTone(
+          currentSeg,
+          activePersona,
+          settings,
+          activeStory.blendStyle,
+          prevSegForStage
+        );
+        return (
         <div className="space-y-3">
           <div className="rounded-3xl p-5 ice-card space-y-3.5">
+            {activeStory.emotionArc && (
+              <div className="px-2.5 py-1 rounded-xl ice-surface-2 text-[10px] app-text-2 truncate">
+                全篇情绪弧线：{activeStory.emotionArc}
+              </div>
+            )}
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                 <span
                   className={`px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0 ${
-                    ACT_LABELS[currentSeg.act].badgeClass
+                    currentActMeta.badgeClass
                   }`}
                 >
-                  {ACT_LABELS[currentSeg.act].title}
+                  {currentActMeta.title}
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-medium app-ice-soft shrink-0">
+                  {currentTone.label} · {currentTone.rateFactor.toFixed(2)}x
                 </span>
                 <span className="text-[11px] app-text-3 truncate">{currentSeg.cue}</span>
               </div>
@@ -638,10 +957,19 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
               {currentSeg.spokenText}
             </p>
 
+            {settings.autoVoiceTone !== false && (currentSeg.emotionTransition || currentTone.instruction) && (
+              <div className="px-3 py-1.5 rounded-xl ice-surface-2 text-[11px] app-text-3 leading-5 space-y-0.5">
+                {currentSeg.emotionTransition && (
+                  <div className="app-text-2 font-medium">情绪承接：{currentSeg.emotionTransition}</div>
+                )}
+                <div className="line-clamp-2">自动语气导演：{currentTone.instruction}</div>
+              </div>
+            )}
+
             {currentSeg.highlightedPoint && (
               <div className="px-3 py-1.5 rounded-xl ice-surface-2 text-[11px] app-text-2 flex items-center gap-1.5">
                 <IconMic className="w-3 h-3 app-ice shrink-0" />
-                <span className="truncate">融入考点：{currentSeg.highlightedPoint}</span>
+                <span className="truncate">自然融入考点：{currentSeg.highlightedPoint}</span>
               </div>
             )}
 
@@ -766,6 +1094,9 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
             </div>
             {activeStory.segments.map((seg, idx) => {
               const isCur = idx === segIndex;
+              const segActMeta = getActDisplayMeta(seg.act, activeStory.blendStyle);
+              const segMoodKey = inferAsmrMood(seg, activePersona, activeStory.blendStyle);
+              const segMoodLabel = ASMR_MOOD_PROFILES[segMoodKey].label;
               return (
                 <div
                   key={seg.id}
@@ -779,13 +1110,16 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
                   style={isCur ? { borderColor: 'var(--app-ice)' } : undefined}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                       <span
                         className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium shrink-0 ${
-                          ACT_LABELS[seg.act].badgeClass
+                          segActMeta.badgeClass
                         }`}
                       >
-                        {ACT_LABELS[seg.act].title}
+                        {segActMeta.title}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded-md text-[10px] app-ice-soft shrink-0">
+                        {segMoodLabel}
                       </span>
                       <span className="text-[11px] app-text-3 truncate">{seg.cue}</span>
                     </div>
@@ -793,11 +1127,16 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
+                        const resolvedMood = inferAsmrMood(seg, activePersona, activeStory.blendStyle);
+                        const profile = ASMR_MOOD_PROFILES[resolvedMood];
                         setEditingSeg(seg);
                         setSegEditText(seg.spokenText);
                         setSegEditCue(seg.cue);
+                        setSegEditMood(resolvedMood);
+                        setSegEditToneDir(seg.toneInstruction || profile.instruction);
+                        setSegEditRate(seg.speechRate ?? profile.rateFactor);
                       }}
-                      title="微调这句台词"
+                      title="微调这句台词与语气"
                       className="p-1 app-text-3 hover:opacity-100 shrink-0"
                     >
                       <IconEdit className="w-3.5 h-3.5" />
@@ -809,7 +1148,8 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
             })}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ================= CARD PICKER SHEET (Select 1-6 keypoints) ================= */}
       {showCardPicker && (
@@ -948,12 +1288,23 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
             </div>
 
             <div>
-              <label className="block app-text-2 mb-1">人设性格、场景与说话风格（越具体越上头）</label>
+              <label className="block app-text-2 mb-1">声线与说话质感（驱动自动语气与语速基调）</label>
+              <input
+                type="text"
+                value={pVoiceStyle}
+                onChange={(e) => setPVoiceStyle(e.target.value)}
+                placeholder="例如：贴耳微气声、尾音轻拖带笑意、语速慢半拍、松弛温柔..."
+                className="w-full px-3 py-2 rounded-xl ice-surface-2 border app-hairline focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block app-text-2 mb-1">人设性格、互动习惯与小动作（越细腻越连贯）</label>
               <textarea
                 rows={4}
                 value={pDesc}
                 onChange={(e) => setPDesc(e.target.value)}
-                placeholder="例如：下雨夜在图书馆角落和你共用一副耳机，声音又轻又软，喜欢故意凑近考你重点，答不上来会轻轻笑你再贴耳揭晓答案..."
+                placeholder="例如：下雨夜在图书馆角落和你共用一副耳机，先轻声聊两句窗外的雨帮你放松，再拿笔尾轻点重点，把枯燥概念化成生活比喻顺滑讲给你听..."
                 className="w-full px-3 py-2.5 rounded-xl ice-surface-2 border app-hairline leading-5 focus:outline-none resize-none"
               />
             </div>
@@ -980,6 +1331,7 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
                     ...editingPersona,
                     name: pName.trim(),
                     userNickname: pNick.trim() || '你',
+                    voiceStyle: pVoiceStyle.trim() || undefined,
                     personality: pDesc.trim(),
                     teaseLevel: pTease,
                   });
@@ -1070,8 +1422,65 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
               </div>
             </div>
 
-            {/* Freshness Toggles */}
+            {/* Narrative Blending Style */}
+            <div className="space-y-1.5">
+              <div className="font-medium app-text-2">知识点融合风格（告别生硬硬塞）</div>
+              <div className="grid grid-cols-2 gap-2">
+                {ASMR_BLEND_STYLES.map((st) => {
+                  const active = (settings.blendStyle || 'story_weave') === st.key;
+                  return (
+                    <button
+                      key={st.key}
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ ...settings, blendStyle: st.key as AsmrBlendStyle })
+                      }
+                      className={`p-2.5 rounded-xl text-left transition ${
+                        active ? 'app-ink-bg font-semibold' : 'ice-surface-2 app-text-2'
+                      }`}
+                    >
+                      <div>{st.label}</div>
+                      <div className="text-[10px] opacity-75 mt-0.5">{st.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Freshness & Auto-Tone Toggles */}
             <div className="space-y-2">
+              <label className="flex items-center justify-between p-3 rounded-xl ice-surface-2 cursor-pointer">
+                <div>
+                  <div className="font-medium">连贯无缝连播（消除章节断续感）</div>
+                  <div className="text-[11px] app-text-3 mt-0.5">
+                    双幕提前后台预取音频，章节间仅保留极短自然换气，一气呵成不断续
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.seamlessFlow !== false}
+                  onChange={(e) =>
+                    onUpdateSettings({ ...settings, seamlessFlow: e.target.checked })
+                  }
+                />
+              </label>
+
+              <label className="flex items-center justify-between p-3 rounded-xl ice-surface-2 cursor-pointer">
+                <div>
+                  <div className="font-medium">语音逐幕自动语气生成</div>
+                  <div className="text-[11px] app-text-3 mt-0.5">
+                    自动规划跨章情绪弧线、情绪承接指令与平滑语速，绝不突兀变腔
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.autoVoiceTone !== false}
+                  onChange={(e) =>
+                    onUpdateSettings({ ...settings, autoVoiceTone: e.target.checked })
+                  }
+                />
+              </label>
+
               <label className="flex items-center justify-between p-3 rounded-xl ice-surface-2 cursor-pointer">
                 <div>
                   <div className="font-medium">优先抽选未掌握 / 遗忘到期考点</div>
@@ -1152,19 +1561,19 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
         </div>
       )}
 
-      {/* ================= EDIT SINGLE SCRIPT SEGMENT SHEET ================= */}
+      {/* ================= EDIT SINGLE SCRIPT SEGMENT & AUTO-TONE SHEET ================= */}
       {editingSeg && activeStory && (
         <div
           className="fixed inset-0 z-[60] bg-black/45 flex items-end justify-center"
           onClick={() => setEditingSeg(null)}
         >
           <div
-            className="w-full max-w-[430px] rounded-t-3xl sheet-surface p-5 space-y-3 text-xs"
+            className="w-full max-w-[430px] max-h-[86vh] overflow-y-auto no-scrollbar rounded-t-3xl sheet-surface p-5 space-y-3 text-xs"
             style={{ paddingBottom: 'calc(var(--safe-bottom, 0px) + 22px)' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">微调这一幕台词</h3>
+              <h3 className="text-sm font-semibold">微调台词与本幕自动语气</h3>
               <button
                 type="button"
                 onClick={() => setEditingSeg(null)}
@@ -1173,15 +1582,65 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
                 取消
               </button>
             </div>
+
+            <div className="space-y-1.5">
+              <div className="app-text-2 font-medium">选择本幕情绪语气（自动匹配语速与音色表达）</div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {ASMR_MOOD_LIST.map((m) => {
+                  const active = segEditMood === m.key;
+                  return (
+                    <button
+                      key={m.key}
+                      type="button"
+                      onClick={() => {
+                        setSegEditMood(m.key);
+                        setSegEditToneDir(m.instruction);
+                        setSegEditRate(m.rateFactor);
+                      }}
+                      className={`py-1.5 px-1 rounded-xl text-[11px] font-medium transition ${
+                        active ? 'app-ink-bg font-semibold' : 'ice-surface-2 app-text-2'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between app-text-2">
+                <span>本幕相对语速</span>
+                <span className="font-mono font-semibold app-ice">{segEditRate.toFixed(2)}x</span>
+              </div>
+              <input
+                type="range"
+                min={0.78}
+                max={1.06}
+                step={0.02}
+                value={segEditRate}
+                onChange={(e) => setSegEditRate(parseFloat(e.target.value))}
+                className="w-full accent-current"
+              />
+            </div>
+
+            <input
+              type="text"
+              value={segEditToneDir}
+              onChange={(e) => setSegEditToneDir(e.target.value)}
+              placeholder="语音语气导演指令（如：贴耳轻柔气声，尾音微扬）"
+              className="w-full px-3 py-2 rounded-xl ice-surface-2 border app-hairline focus:outline-none"
+            />
+
             <input
               type="text"
               value={segEditCue}
               onChange={(e) => setSegEditCue(e.target.value)}
-              placeholder="氛围提示（如：凑近耳边 · 轻笑）"
+              placeholder="画面氛围提示（如：雨声渐轻 · 凑近耳畔）"
               className="w-full px-3 py-2 rounded-xl ice-surface-2 border app-hairline focus:outline-none"
             />
             <textarea
-              rows={5}
+              rows={4}
               value={segEditText}
               onChange={(e) => setSegEditText(e.target.value)}
               className="w-full px-3 py-2.5 rounded-xl ice-surface-2 border app-hairline leading-5 focus:outline-none resize-none"
@@ -1194,7 +1653,14 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
                   ...activeStory,
                   segments: activeStory.segments.map((s) =>
                     s.id === editingSeg.id
-                      ? { ...s, cue: segEditCue.trim() || s.cue, spokenText: segEditText.trim() }
+                      ? {
+                          ...s,
+                          cue: segEditCue.trim() || s.cue,
+                          spokenText: segEditText.trim(),
+                          voiceMood: segEditMood,
+                          toneInstruction: segEditToneDir.trim() || ASMR_MOOD_PROFILES[segEditMood].instruction,
+                          speechRate: segEditRate,
+                        }
                       : s
                   ),
                 });
@@ -1202,7 +1668,7 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
               }}
               className="w-full py-2.5 rounded-xl app-ink-bg font-semibold"
             >
-              保存台词修改
+              保存台词与语气设置
             </button>
           </div>
         </div>
