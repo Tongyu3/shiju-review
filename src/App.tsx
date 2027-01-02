@@ -82,10 +82,13 @@ function loadInitialState(): AppState {
     if (!raw) return INITIAL_APP_STATE;
     const parsed = JSON.parse(raw) as Partial<AppState>;
     const parsedTts = { ...INITIAL_APP_STATE.tts, ...(parsed.tts || {}) };
-    if (!parsedTts.apiUrl?.trim()) {
+    if ((!parsedTts.apiProtocol || parsedTts.apiProtocol === 'breeze') && !parsedTts.apiUrl?.trim()) {
       parsedTts.apiUrl = 'https://api.breeze.blue/v1';
     }
-    if (!parsedTts.model?.trim() || parsedTts.model === 'breeze-tts-1') {
+    if (
+      (!parsedTts.apiProtocol || parsedTts.apiProtocol === 'breeze') &&
+      (!parsedTts.model?.trim() || parsedTts.model === 'breeze-tts-1')
+    ) {
       parsedTts.model = 'breeze-tts-2';
     }
     return {

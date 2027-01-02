@@ -101,11 +101,24 @@ export interface BreezeVoice {
   isCustom?: boolean;
 }
 
+export type TtsApiProtocol =
+  | 'breeze'
+  | 'openai'
+  | 'siliconflow'
+  | 'fish'
+  | 'minimax'
+  | 'dashscope'
+  | 'custom';
+
 export interface TtsConfig {
   provider: 'breeze' | 'system';
+  apiProtocol?: TtsApiProtocol;
   apiUrl: string;
   apiKey: string;
   model: string;
+  groupId?: string;
+  customHeadersJson?: string;
+  customBodyTemplate?: string;
   activeVoiceId: string;
   voices: BreezeVoice[];
   smartTone: boolean;

@@ -17,8 +17,10 @@ import {
   clearMediaSession,
   computeCardAudioCacheKey,
   detectSmartTone,
+  getActiveTtsProviderLabel,
   notifyPlaybackPreempted,
   prefetchCardSentence,
+  resolveTtsProtocol,
   speakCardSentence,
   stopAllPlayback,
   subscribeMediaActions,
@@ -376,13 +378,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     }
 
     try {
+      const providerLabel = getActiveTtsProviderLabel(activeTts);
       const result = await speakCardSentence(card.text, activeTts, {
         forceRegenerate,
         onStage: (st) => {
           if (playSessionRef.current !== sessionId) return;
           if (st === 'cache') setStageText('命中本地缓存 · 零额度播放');
-          else if (st === 'generating') setStageText('Breeze TTS 首次生成并入库...');
-          else if (st === 'playing') setStageText('Breeze TTS 朗读中（已存入缓存）');
+          else if (st === 'generating') setStageText(`${providerLabel} 首次生成并入库...`);
+          else if (st === 'playing') setStageText(`${providerLabel} 朗读中（已存入缓存）`);
           else setStageText('系统语音离线朗读中');
         },
       });
@@ -392,7 +395,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       if (result.source === 'breeze') {
         await refreshCacheInfo();
       } else if (result.breezeError) {
-        setStageText(`Breeze 未连通(${result.breezeError}) · 已用手机语音朗读`);
+        setStageText(`${providerLabel} 未连通(${result.breezeError}) · 已用手机语音朗读`);
       }
 
       // Pause gap for silent self-recitation before next sentence
@@ -523,15 +526,17 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     onUpdateTtsConfig({ ...ttsConfig, speed: next });
   };
 
+  const activeProtocol = resolveTtsProtocol(ttsConfig);
+  const activeProviderLabel = getActiveTtsProviderLabel(ttsConfig);
   const isBreezeReady =
     ttsConfig.provider === 'breeze' &&
     Boolean(ttsConfig.apiUrl.trim()) &&
-    Boolean(ttsConfig.apiKey.trim());
+    (Boolean(ttsConfig.apiKey.trim()) || activeProtocol === 'custom');
 
   return (
     <div className="flex-1 overflow-y-auto no-scrollbar px-4 pb-24 flex flex-col justify-between">
       <div className="space-y-3.5 pt-2">
-        {/* Always-Visible Header with Direct Breeze TTS Settings Entry */}
+        {/* Always-Visible Header with Direct TTS Settings Entry */}
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h2 className="text-base font-semibold">
@@ -543,8 +548,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 : currentCard
                 ? `${deck?.title || '复习卡组'} · ${String(currentIndex + 1).padStart(2, '0')} / ${String(cards.length).padStart(2, '0')}`
                 : isBreezeReady
-                ? `Breeze TTS 已就绪 · ${activeVoice.name}`
-                : `系统内置语音 · 可随时接入 Breeze TTS`}
+                ? `${activeProviderLabel} 已就绪 · ${activeVoice.name}`
+                : `系统内置语音 · 可接入任意外接语音模型`}
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
